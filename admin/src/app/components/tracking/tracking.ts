@@ -12,6 +12,9 @@ import {
   EditForm, ManualPaymentForm, TimelineEntry, PayStatus, QuotStage,
 } from '../services/tracking';
 import { Auth } from '../services/auth';
+import { describeHttpError } from '../services/api-error';
+import { TrackingExport } from './tracking-export';
+import { TrackingImport } from './tracking-import';
 
 const AVATAR_PALETTE = [
   '#1d4ed8', '#0891b2', '#059669', '#7c3aed',
@@ -22,7 +25,7 @@ const AVATAR_PALETTE = [
 @Component({
   selector: 'app-tracking',
   standalone: true,
-  imports: [CommonModule, FormsModule, DecimalPipe],
+  imports: [CommonModule, FormsModule, DecimalPipe, TrackingExport, TrackingImport],
   templateUrl: './tracking.html',
   styleUrls: ['./tracking.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -53,6 +56,10 @@ export class Tracking implements OnInit, OnDestroy {
   dateTo = '';
   minAmount: number | null = null;
   maxAmount: number | null = null;
+  /** Set by the "Overdue" KPI card. */
+  onlyOverdue = false;
+  /** Which KPI card is acting as the current filter (for its active state). */
+  activeKpi = '';
   filtersCollapsed = true;
 
   // ── Sort ──────────────────────────────────────────────────────────────────
@@ -96,11 +103,18 @@ export class Tracking implements OnInit, OnDestroy {
   manualPayPct: number | null = null;
   manualPayForm: ManualPaymentForm = this.blankManualForm();
 
+  // ── Import / export dialogs ───────────────────────────────────────────────
+  exportOpen = false;
+  importOpen = false;
+
   // ── Toast ─────────────────────────────────────────────────────────────────
   showToast = false;
   toastMsg = '';
   toastType: 'success' | 'error' = 'success';
   private toastTimer?: ReturnType<typeof setTimeout>;
+
+  /** Why the quotations list could not be loaded (null when the last load worked). */
+  loadError: string | null = null;
 
   // ── Config ────────────────────────────────────────────────────────────────
   readonly paymentStatusOptions = [
@@ -205,7 +219,8 @@ export class Tracking implements OnInit, OnDestroy {
     this.loadAll();
     this.updateTimestamp();
 
-    // FIX: Only auto-refresh when tab is visible, and guard against overlapping loads
+    // Live CRM data: re-read every 30 s (the server pulls from the CRM when its
+    // copy is stale). Only while the tab is visible, never overlapping a load.
     this.refreshTimer = setInterval(() => {
       // Skip if tab is hidden (prevents background hammering)
       if (document.hidden) return;
@@ -213,7 +228,7 @@ export class Tracking implements OnInit, OnDestroy {
       if (this.isLoadingInProgress) return;
       this.loadAll(false); // silent refresh — no loading spinner
       this.updateTimestamp();
-    }, 60_000);
+    }, 30_000);
   }
 
   ngOnDestroy(): void {
@@ -227,7 +242,7 @@ export class Tracking implements OnInit, OnDestroy {
 
   /**
    * FIX: Added `showSpinner` param. Auto-refresh uses `false` so the table
-   * doesn't flash on every 60s tick. Manual refresh uses `true` (default).
+   * doesn't flash on every 30s tick. Manual refresh uses `true` (default).
    */
   loadAll(showSpinner = true): void {
     // FIX: Guard — if already loading, don't start another request
@@ -248,13 +263,19 @@ export class Tracking implements OnInit, OnDestroy {
         next: ({ records, stats }) => {
           this.allRecords = records;
           this.stats = stats;
+          this.loadError = null;
           this.isLoadingInProgress = false;
           this.rebuildAnalytics();
           this.filterTrigger$.next(); // triggers runFilter → no more loadAll() call inside
           this.isLoading = false;
           this.cdr.markForCheck();
         },
-        error: () => {
+        error: (err) => {
+          // Keep any records already on screen (a silent refresh may fail);
+          // the empty state shows the reason, and a toast reports a new failure.
+          const message = describeHttpError(err, 'Could not load quotations.');
+          if (message !== this.loadError && this.allRecords.length) this.showToastMsg(message, 'error');
+          this.loadError = message;
           this.isLoadingInProgress = false;
           this.isLoading = false;
           this.cdr.markForCheck();
@@ -284,9 +305,9 @@ export class Tracking implements OnInit, OnDestroy {
           if (synced > 0) this.loadAll(true);
           else this.cdr.markForCheck();
         },
-        error: () => {
+        error: (err) => {
           this.isSyncing = false;
-          this.showToastMsg('Razorpay sync failed', 'error');
+          this.showToastMsg(describeHttpError(err, 'Razorpay sync failed.'), 'error');
           this.cdr.markForCheck();
         },
       });
@@ -353,7 +374,9 @@ export class Tracking implements OnInit, OnDestroy {
       if (this.minAmount != null) matchAmt = matchAmt && r.amount >= this.minAmount;
       if (this.maxAmount != null) matchAmt = matchAmt && r.amount <= this.maxAmount;
 
-      return matchSearch && matchPay && matchQuot && matchMethod && matchDate && matchAmt;
+      const matchOverdue = !this.onlyOverdue || this.isOverdue(r);
+
+      return matchSearch && matchPay && matchQuot && matchMethod && matchDate && matchAmt && matchOverdue;
     });
 
     const asc = this.sortDir === 'asc';
@@ -380,9 +403,35 @@ export class Tracking implements OnInit, OnDestroy {
     this.pagedRecords = this.filteredRecords.slice(start, start + this.pageSize);
   }
 
-  setPayFilter(v: string): void { this.activePaymentStatus = v; this.applyFilters(); }
-  setQuotFilter(v: string): void { this.activeQuotationStatus = v; this.applyFilters(); }
-  setMethodFilter(v: string): void { this.activePaymentMethod = v; this.applyFilters(); }
+  setPayFilter(v: string): void { this.activePaymentStatus = v; this.activeKpi = ''; this.applyFilters(); }
+  setQuotFilter(v: string): void { this.activeQuotationStatus = v; this.activeKpi = ''; this.applyFilters(); }
+  setMethodFilter(v: string): void { this.activePaymentMethod = v; this.activeKpi = ''; this.applyFilters(); }
+
+  /**
+   * KPI cards and analytics bars filter the table to the records behind the
+   * number, then scroll to it. Clicking the active card again clears it.
+   */
+  drillKpi(key: 'all' | 'paid' | 'pending' | 'overdue' | 'failed' | 'partial'): void {
+    const toggleOff = this.activeKpi === key || key === 'all';
+    this.activePaymentStatus = '';
+    this.activeQuotationStatus = '';
+    this.onlyOverdue = false;
+    this.activeKpi = toggleOff ? '' : key;
+    if (!toggleOff) {
+      if (key === 'overdue') this.onlyOverdue = true;
+      else this.activePaymentStatus = key === 'partial' ? 'partially_paid' : key;
+    }
+    this.applyFilters();
+    this.scrollToTable();
+  }
+
+  drillPay(key: string): void { this.setPayFilter(this.activePaymentStatus === key ? '' : key); this.scrollToTable(); }
+  drillMethod(m: string): void { this.setMethodFilter(this.activePaymentMethod === m ? '' : m); this.scrollToTable(); }
+  drillStage(s: string): void { this.setQuotFilter(this.activeQuotationStatus === s ? '' : s); this.scrollToTable(); }
+
+  private scrollToTable(): void {
+    setTimeout(() => document.getElementById('tracking-table')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+  }
   toggleFilters(): void { this.filtersCollapsed = !this.filtersCollapsed; }
 
   resetFilters(): void {
@@ -395,6 +444,8 @@ export class Tracking implements OnInit, OnDestroy {
     this.dateTo = '';
     this.minAmount = null;
     this.maxAmount = null;
+    this.onlyOverdue = false;
+    this.activeKpi = '';
     this.filterTrigger$.next();
   }
 
@@ -420,7 +471,7 @@ export class Tracking implements OnInit, OnDestroy {
 
   get activeFilterCount(): number {
     return [
-      this.searchQuery, this.activePaymentStatus, this.activeQuotationStatus,
+      this.searchQuery, this.activePaymentStatus, this.activeQuotationStatus, this.onlyOverdue ? '1' : '',
       this.activePaymentMethod, this.dateFrom, this.dateTo,
       this.minAmount != null ? '1' : '', this.maxAmount != null ? '1' : '',
     ].filter(Boolean).length;
@@ -791,30 +842,12 @@ export class Tracking implements OnInit, OnDestroy {
       });
   }
 
-  // ─── CSV export ────────────────────────────────────────────────────────────
+  // ─── Import / export ───────────────────────────────────────────────────────
 
-  exportCSV(): void {
-    const headers = [
-      'Ticket #', 'Quote Name', 'Customer', 'Email', 'Phone',
-      'Amount (INR)', 'Paid Amount', 'Balance Due', 'Pay Status', 'Method',
-      'Quot. Status', 'Created', 'Paid On', 'Expires', 'Bank Ref', 'Notes',
-    ];
-    const rows = this.filteredRecords.map(r => [
-      r.ticketNumber, r.quoteName, r.customerName, r.customerEmail, r.customerPhone,
-      r.amount, r.paidAmount, Math.max(0, r.amount - (r.paidAmount ?? 0)),
-      r.paymentStatus, r.paymentMethod,
-      r.quotationStatus, r.createdAt, r.paidAt, r.expiresAt, r.bankTransferRef, r.notes,
-    ]);
-    const csv = [headers, ...rows]
-      .map(row => row.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(','))
-      .join('\n');
-    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    Object.assign(document.createElement('a'), {
-      href: url, download: `tracking-${new Date().toISOString().split('T')[0]}.csv`,
-    }).click();
-    URL.revokeObjectURL(url);
-  }
+  onExported(message: string): void { this.showToastMsg(message, 'success'); }
+
+  /** Quotes were updated: refresh the table behind the dialog. */
+  onImported(): void { this.loadAll(false); }
 
   // ─── Clipboard ─────────────────────────────────────────────────────────────
 

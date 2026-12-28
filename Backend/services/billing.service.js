@@ -29,6 +29,7 @@
 // ════════════════════════════════════════════════════════════════════════════
 
 const Tenant = require('../models/tenant');
+const { invalidateAccountAccess } = require('../utils/accountAccess');
 const TenantSubscription = require('../models/tenantSubscription');
 const SubscriptionPlan = require('../models/subscriptionPlan');
 const BillingAuditLog = require('../models/billingAuditLog');
@@ -37,6 +38,7 @@ const emailUtil = require('../utils/email');
 const { bufferInvoicePdf } = require('./invoicePdf.service');
 const billingSettingsService = require('./billingSettings.service');
 const logger = require('../utils/logger');
+const { escapeRegex } = require('../utils/validation');
 
 const DEFAULT_GRACE_PERIOD_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -279,6 +281,7 @@ const runDailyBillingSweep = async () => {
             if (!tenant.billingSuspended) {
               tenant.billingSuspended = true;
               await tenant.save();
+              invalidateAccountAccess();   // take effect on the next request, not after the cache TTL
               invoice.suspendedAt = now;
               changed = true;
               suspended++;
@@ -333,6 +336,7 @@ const reactivateIfClear = async (tenantId, subscription) => {
 
   tenant.billingSuspended = false;
   await tenant.save();
+  invalidateAccountAccess();
   subscription.tenantStatus = 'active';
   await subscription.save();
   await audit(tenantId, 'reactivated', 'Tenant reactivated — all overdue invoices resolved.', {
@@ -755,7 +759,7 @@ const listBillingOverview = async ({
 
   const tenantFilter = { role: 'tenant', isSubUser: { $ne: true } };
   if (search) {
-    const re = new RegExp(search, 'i');
+    const re = new RegExp(escapeRegex(search), 'i');
     tenantFilter.$or = [{ email: re }, { firstName: re }, { lastName: re }, { businessName: re }];
   }
 
@@ -871,7 +875,7 @@ const getBillingCalendar = async ({ month, year, search, planId, status, assigne
 
   const tenantFilter = { tenantId: { $in: subs.map((s) => s.tenantId) } };
   if (search) {
-    const re = new RegExp(search, 'i');
+    const re = new RegExp(escapeRegex(search), 'i');
     tenantFilter.$or = [{ businessName: re }, { firstName: re }, { lastName: re }, { email: re }];
   }
   const tenants = await Tenant.find(tenantFilter).select('businessName firstName lastName tenantId');

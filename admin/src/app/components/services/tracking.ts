@@ -96,6 +96,34 @@ export interface TrackingStats {
   avgDealSize    : number;
 }
 
+/** One value an import would change on a quote. */
+export interface ImportChange {
+  field : 'quotationStatus' | 'paymentStatus' | 'paidAmount' | 'paymentMethod' | 'paidAt'
+        | 'bankTransferRef' | 'bankTransferNotes' | 'notes';
+  from  : string | number;
+  to    : string | number;
+  /** Worked out by the system from the other values in the row. */
+  auto  : boolean;
+}
+
+export interface ImportResult {
+  row          : number;
+  ticketNumber : string;
+  quoteId      : string;
+  customerName : string;
+  status       : 'update' | 'updated' | 'unchanged' | 'error';
+  message      : string;
+  changes      : ImportChange[];
+}
+
+export interface ImportRequestRow {
+  row          : number;
+  ticketNumber : string;
+  values       : Record<string, string | number | undefined>;
+  /** The previewed "before" values; the server refuses the row if they no longer hold. */
+  expected    ?: Pick<ImportChange, 'field' | 'from'>[];
+}
+
 // ─── Method normalisation map ─────────────────────────────────────────────────
 
 const METHOD_MAP: Record<string, string> = {
@@ -114,6 +142,11 @@ export class TrackingService {
 
   // ── Load all quotes (auto-syncs Razorpay on the server side) ─────────────
 
+  /**
+   * Errors are passed to the caller, not turned into an empty list: an
+   * empty list read as "no CRM quotes" and hid real failures (CRM errors,
+   * or the API path not reaching the backend in production).
+   */
   loadAll(): Observable<TrackingRecord[]> {
     return this.http
       .get<any>(`${this.base}/tenant/quotes`)
@@ -122,7 +155,6 @@ export class TrackingService {
           const quotes: any[] = r?.data?.quotes ?? r?.data ?? [];
           return quotes.map(q => this.mapQuote(q));
         }),
-        catchError(() => of([])),
       );
   }
 
@@ -143,8 +175,9 @@ export class TrackingService {
     return this.http
       .post<any>(`${this.base}/tenant/quotes/sync-razorpay`, {})
       .pipe(
+        // No catchError: a failed request used to come back as { synced: 0 },
+        // which the page announced as "Already up to date".
         map(r => ({ synced: r?.data?.synced ?? 0, message: r?.message ?? '' })),
-        catchError(() => of({ synced: 0, message: 'Sync failed' })),
       );
   }
 
@@ -157,6 +190,19 @@ export class TrackingService {
     return this.http
       .patch(`${this.base}/tenant/quotes/${encodeURIComponent(quoteId)}/track`, payload)
       .pipe(catchError(err => of({ success: false, message: err?.error?.message || 'Network error' })));
+  }
+
+  // ── Bulk update from an imported file (max. 200 rows per call) ────────────
+
+  importTracking(rows: ImportRequestRow[], opts: { dryRun: boolean; fileName: string }): Observable<ImportResult[]> {
+    return this.http
+      .post<any>(`${this.base}/tenant/quotes/import-tracking`, {
+        rows, ...opts, tzOffset: new Date().getTimezoneOffset(),
+      })
+      .pipe(map(r => {
+        if (!Array.isArray(r?.data?.results)) throw new Error('Unexpected response from the server.');
+        return r.data.results;
+      }));
   }
 
   // ── Manual payment recording (Bank Transfer / Cash / NEFT etc.) ───────────

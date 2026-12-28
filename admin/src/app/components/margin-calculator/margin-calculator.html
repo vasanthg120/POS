@@ -7,20 +7,16 @@
       <span class="brand-text">MarginIQ</span>
     </div>
 
-    <div class="topbar-center" id="job-display">
+    <div class="topbar-center">
       <span class="job-label" [class.has-name]="hasJobName">{{ jobDisplay }}</span>
+      <span *ngIf="currentJobStatus" class="status-badge" [ngClass]="statusBadgeClass(currentJobStatus)">{{ currentJobStatus }}</span>
       <span *ngIf="currentJobId" class="autosave-badge" [class.saved]="isSaved">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-          <polyline *ngIf="isSaved" points="20 6 9 17 4 12"/>
-          <circle *ngIf="!isSaved" cx="12" cy="12" r="3"/>
-        </svg>
-        {{ isSaved ? 'Autosaved' : 'Unsaved changes' }}
+        {{ isSaved ? 'All changes saved' : 'Unsaved changes' }}
       </span>
     </div>
 
     <div class="topbar-actions">
-      <!-- Stats pill -->
-      <div class="stats-pill" *ngIf="jobStats">
+      <div class="stats-pill" *ngIf="jobStats" title="Active (non-archived) saved jobs. Revenue is ex GST; margin is on product cost, without setup and shipping.">
         <span class="stats-item">
           <span class="stats-num">{{ jobStats.totalJobs }}</span>
           <span class="stats-lbl">Jobs</span>
@@ -32,481 +28,487 @@
         </span>
         <span class="stats-divider"></span>
         <span class="stats-item">
-          <span class="stats-num">{{ fmtPct(jobStats.avgMarginPct) }}</span>
-          <span class="stats-lbl">Avg Margin</span>
+          <span class="stats-num">{{ fmtPct(statsPct) }}</span>
+          <span class="stats-lbl">Avg margin</span>
         </span>
       </div>
 
-      <div class="live-pill">
-        <span class="live-dot"></span>
-        Live
-      </div>
-
-      <!-- Jobs Drawer toggle -->
-      <button class="icon-btn icon-btn--accent" (click)="openDrawer()" title="All Jobs">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-          <rect x="2" y="7" width="20" height="14" rx="2"/>
-          <path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/>
-          <line x1="12" y1="12" x2="12" y2="16"/>
-          <line x1="10" y1="14" x2="14" y2="14"/>
-        </svg>
+      <button class="icon-btn" [class.icon-btn--on]="showHelp" (click)="showHelp = !showHelp" title="How the numbers are calculated">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
       </button>
 
-      <!-- Save -->
-      <button
-        class="btn btn--save"
-        *ngIf="auth.canAccess('margin-calculator', 'create')"
-        (click)="saveJob()"
-        [disabled]="isSaving"
-        title="Save job to database"
-      >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
-          <polyline points="17 21 17 13 7 13 7 21"/>
-          <polyline points="7 3 7 8 15 8"/>
-        </svg>
+      <button class="icon-btn icon-btn--accent" (click)="openDrawer()" title="Saved jobs">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+      </button>
+
+      <button class="btn btn--save" *ngIf="canSave" (click)="saveJob()" [disabled]="isSaving" title="Save this job">
         {{ saveLabel }}
       </button>
 
-      <!-- Finalise -->
-      <button
-        class="btn btn--finalise"
-        *ngIf="currentJobId && auth.canAccess('margin-calculator', 'create')"
-        (click)="finaliseJob()"
-        title="Mark as finalised"
-      >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <polyline points="20 6 9 17 4 12"/>
-        </svg>
-        Finalise
+      <button class="btn btn--finalise" *ngIf="currentJobId && canSave" (click)="toggleFinalised()"
+        [title]="currentJobStatus === 'finalised' ? 'Move back to draft' : 'Mark as finalised'">
+        {{ currentJobStatus === 'finalised' ? 'Reopen' : 'Finalise' }}
       </button>
 
       <button class="icon-btn" (click)="exportCsv()" title="Export CSV">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-          <polyline points="7 10 12 15 17 10"/>
-          <line x1="12" y1="15" x2="12" y2="3"/>
-        </svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
       </button>
-      <button class="icon-btn icon-btn--danger" (click)="resetAll()" title="Reset all">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-          <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
-          <path d="M3 3v5h5"/>
-        </svg>
+      <button class="icon-btn icon-btn--danger" (click)="resetAll()" title="Clear the calculator">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
       </button>
     </div>
   </header>
 
-  <div class="workspace">
+  <!-- ── HOW IT WORKS ── -->
+  <section class="help-panel" *ngIf="showHelp">
+    <div class="help-col">
+      <h4>Product margin</h4>
+      <p>What one unit earns on its own: selling price minus product and printing cost.</p>
+      <p>Cost ₹120, sold at ₹204 → profit ₹84 → <b>70% margin</b> on cost, at any quantity.</p>
+    </div>
+    <div class="help-col">
+      <h4>Order profit</h4>
+      <p>What you keep from the whole order. Setup and shipping are charged to the client at cost, so they do not reduce it.</p>
+      <p>10 units above with ₹700 of setup and shipping → the client pays ₹2,040 + GST + ₹700, and you keep <b>₹840 profit</b>.</p>
+    </div>
+    <div class="help-col">
+      <h4>Target price</h4>
+      <p>Target price = cost + your margin. Cost ₹100 + 70% = ₹170.</p>
+      <p>Setup and shipping are not part of the margin or the target price. They are added to the invoice.</p>
+    </div>
+  </section>
 
-    <!-- ── LEFT PANEL ── -->
-    <aside class="left-panel">
+  <!-- Info button: explains one metric -->
+  <ng-template #info let-key>
+    <button type="button" class="tip-btn" [attr.aria-label]="tipText(key)"
+      (mouseenter)="showTip($event, key)" (mouseleave)="hideTip()" (focus)="showTip($event, key)" (blur)="hideTip()"
+      (click)="showTip($event, key); $event.stopPropagation()" (keydown.escape)="hideTip()">i</button>
+  </ng-template>
 
-      <!-- Job Config -->
-      <div class="panel-block">
-        <p class="panel-heading">Project / Job</p>
-        <div class="field">
-          <label class="label">Client / Job Name</label>
-          <input type="text" class="input" placeholder="e.g. V‑Mart Clothing"
-            [(ngModel)]="jobName" (ngModelChange)="recalc()"/>
-        </div>
-        <div class="field-row">
+  <div class="content">
+    <div class="layout">
+
+      <!-- ════════ INPUTS ════════ -->
+      <div class="form-col" #form>
+
+        <section class="card job-card-form">
           <div class="field">
-            <label class="label">Setup Fees</label>
-            <input type="number" class="input" placeholder="1" min="0"
-              [(ngModel)]="setupCount" (ngModelChange)="recalc()"/>
+            <label class="label" for="mc-job">Client / job name</label>
+            <input id="mc-job" type="text" class="input" placeholder="e.g. V-Mart Clothing" maxlength="120"
+              [(ngModel)]="jobName" (ngModelChange)="recalc()" />
           </div>
-          <div class="field">
-            <label class="label">Cost Per Screen (₹)</label>
-            <input type="number" class="input" placeholder="0.00" min="0" step="0.01"
-              [(ngModel)]="setupUnit" (ngModelChange)="recalc()"/>
+          <div class="product-tabs" role="group" aria-label="Products in this job">
+            <button type="button" class="chip" *ngFor="let row of rows; let i = index; trackBy: trackById"
+              [class.chip--on]="i === selectedIndex" [attr.aria-pressed]="i === selectedIndex" (click)="select(row.id)">{{ rowName(i) }}</button>
+            <button type="button" class="chip chip--add" (click)="addRow()">+ Add product</button>
           </div>
-        </div>
-        <div class="field">
-          <label class="label">Shipping Total (₹)</label>
-          <input type="number" class="input" placeholder="0.00" min="0" step="0.01"
-            [(ngModel)]="shipping" (ngModelChange)="recalc()"/>
-        </div>
-        <div class="field">
-          <label class="label">GST Rate (%)</label>
-          <input type="number" class="input" placeholder="18" min="0" step="0.1"
-            [(ngModel)]="gstRate" (ngModelChange)="recalc()"/>
-        </div>
+        </section>
 
-        <!-- DB status strip -->
-        <div class="db-strip" *ngIf="currentJobId">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-            <ellipse cx="12" cy="5" rx="9" ry="3"/>
-            <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/>
-            <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>
-          </svg>
-          <span>ID: {{ currentJobId | slice:0:8 }}…</span>
-        </div>
+        <!-- A -->
+        <section class="card" aria-labelledby="mc-sec-a">
+          <h2 class="card-title" id="mc-sec-a">Product details</h2>
+          <div class="grid-2">
+            <div class="field">
+              <label class="label" for="mc-item">Product / service name</label>
+              <input id="mc-item" type="text" class="input" placeholder="T-shirt, hoodie, banner…" maxlength="200"
+                [(ngModel)]="selected.item" (ngModelChange)="recalc()" />
+            </div>
+            <div class="field">
+              <label class="label" for="mc-qty">Order quantity</label>
+              <input id="mc-qty" type="number" class="input" min="0" step="any" inputmode="decimal" placeholder="0"
+                [class.input--invalid]="isNegative(selected.qty)" [(ngModel)]="selected.qty" (ngModelChange)="recalc()" />
+              <p class="field-error" *ngIf="isNegative(selected.qty)">Enter 0 or more. This counts as 0.</p>
+            </div>
+            <div class="field">
+              <label class="label" for="mc-cost">Cost per unit</label>
+              <div class="money"><span>₹</span>
+                <input id="mc-cost" type="number" class="input" min="0" step="any" inputmode="decimal" placeholder="0.00"
+                  [class.input--invalid]="isNegative(selected.unitCost)" [(ngModel)]="selected.unitCost" (ngModelChange)="recalc()" /></div>
+              <p class="field-error" *ngIf="isNegative(selected.unitCost)">Enter 0 or more. This counts as 0.</p>
+            </div>
+            <div class="field">
+              <label class="label" for="mc-print">Printing cost per unit</label>
+              <div class="money"><span>₹</span>
+                <input id="mc-print" type="number" class="input" min="0" step="any" inputmode="decimal" placeholder="0.00"
+                  [class.input--invalid]="isNegative(selected.decoUnit)" [(ngModel)]="selected.decoUnit" (ngModelChange)="recalc()" /></div>
+              <p class="field-error" *ngIf="isNegative(selected.decoUnit)">Enter 0 or more. This counts as 0.</p>
+            </div>
+          </div>
+          <p class="result-line">
+            <span>Product cost per unit <ng-container *ngTemplateOutlet="info; context: { $implicit: 'productCost' }"></ng-container></span>
+            <strong>{{ fmt(selectedResult.productCostPerUnit) }}</strong>
+          </p>
+        </section>
+
+        <!-- B -->
+        <section class="card card--once" aria-labelledby="mc-sec-b">
+          <h2 class="card-title" id="mc-sec-b">One-Time Order Expenses – Applied Once Per Order</h2>
+          <div class="grid-2">
+            <div class="field">
+              <label class="label" for="mc-setup">Setup cost
+                <ng-container *ngTemplateOutlet="info; context: { $implicit: 'setup' }"></ng-container></label>
+              <div class="money"><span>₹</span>
+                <input id="mc-setup" type="number" class="input" min="0" step="any" inputmode="decimal" placeholder="0.00"
+                  [class.input--invalid]="isNegative(selected.setup)" [(ngModel)]="selected.setup" (ngModelChange)="recalc()" /></div>
+              <p class="field-error" *ngIf="isNegative(selected.setup)">Enter 0 or more. This counts as 0.</p>
+            </div>
+            <div class="field">
+              <label class="label" for="mc-ship">Shipping cost
+                <ng-container *ngTemplateOutlet="info; context: { $implicit: 'shipping' }"></ng-container></label>
+              <div class="money"><span>₹</span>
+                <input id="mc-ship" type="number" class="input" min="0" step="any" inputmode="decimal" placeholder="0.00"
+                  [class.input--invalid]="isNegative(selected.ship)" [(ngModel)]="selected.ship" (ngModelChange)="recalc()" /></div>
+              <p class="field-error" *ngIf="isNegative(selected.ship)">Enter 0 or more. This counts as 0.</p>
+            </div>
+          </div>
+          <p class="card-note">Charged to the client at cost, without GST. They are not included in the margin or the target price, and they do not reduce your profit.</p>
+          <p class="card-note" *ngIf="rows.length > 1">Each product has its own setup and shipping. If one shipment covers several products, enter it on just one of them.</p>
+        </section>
+
+        <!-- C -->
+        <section class="card" aria-labelledby="mc-sec-c">
+          <h2 class="card-title" id="mc-sec-c">Pricing &amp; target margin</h2>
+          <div class="grid-2">
+            <div class="field">
+              <label class="label" for="mc-price">Selling price per unit
+                <ng-container *ngTemplateOutlet="info; context: { $implicit: 'sellPrice' }"></ng-container></label>
+              <div class="money"><span>₹</span>
+                <input id="mc-price" type="number" class="input input--strong" min="0" step="any" inputmode="decimal" placeholder="0.00"
+                  [class.input--invalid]="isNegative(selected.quoteUnit)" [(ngModel)]="selected.quoteUnit" (ngModelChange)="recalc()" /></div>
+              <p class="field-error" *ngIf="isNegative(selected.quoteUnit)">Enter 0 or more. This counts as 0.</p>
+              <p class="field-warn" [class.field-warn--loss]="isLoss(selectedIndex)"
+                *ngIf="selectedResult.productCostPerUnit > 0 && rowStateHint(selectedIndex) as hint">{{ hint }}</p>
+            </div>
+            <div class="field">
+              <label class="label" for="mc-target">Target margin
+                <ng-container *ngTemplateOutlet="info; context: { $implicit: 'targetMargin' }"></ng-container></label>
+              <div class="target-input">
+                <input type="range" min="0" max="200" step="1" aria-label="Target margin slider"
+                  [ngModel]="targetPct ?? 0" (ngModelChange)="targetPct = $event; recalc()" />
+                <div class="percent">
+                  <input id="mc-target" type="number" class="input" min="0" max="1000" step="any" inputmode="decimal"
+                    [class.input--invalid]="targetError" [attr.aria-invalid]="!!targetError"
+                    [(ngModel)]="targetPct" (ngModelChange)="recalc()" /><span>%</span></div>
+              </div>
+              <p class="field-error" *ngIf="targetError" role="alert">{{ targetError }}</p>
+              <p class="field-hint" *ngIf="!targetError">Added on top of cost.{{ rows.length > 1 ? ' Applies to every product in this job.' : '' }}</p>
+            </div>
+          </div>
+
+          <div class="targets">
+            <div class="target-box">
+              <span class="target-name">Target selling price per unit
+                <ng-container *ngTemplateOutlet="info; context: { $implicit: 'targetPrice' }"></ng-container></span>
+              <strong class="target-value">{{ fmt(selectedResult.targetPrice) }}</strong>
+              <span class="target-scope" *ngIf="selectedResult.targetPrice !== null && !summary.discountAmount">{{ fmt(selectedResult.productCostPerUnit) }} cost + {{ targetPct }}%</span>
+              <span class="target-scope">Setup and shipping are not included</span>
+              <button type="button" class="link-btn" *ngIf="applied(selectedResult.targetPrice) as p" [disabled]="p === selected.quoteUnit"
+                (click)="usePrice(selectedResult.targetPrice)">{{ p === selected.quoteUnit ? 'Price in use' : 'Use ' + fmt(p) }}</button>
+            </div>
+          </div>
+          <div class="target-foot">
+            <label class="label label--inline" for="mc-round">Round up to</label>
+            <select id="mc-round" class="input input--select" [(ngModel)]="priceRounding" (ngModelChange)="recalc()">
+              <option *ngFor="let s of roundingSteps" [ngValue]="s">₹{{ s }}</option>
+            </select>
+            <button type="button" class="link-btn" *ngIf="rows.length > 1 && !targetError" (click)="applyTargetToAll()">Use the target price on every product</button>
+          </div>
+        </section>
+
+        <!-- GST -->
+        <section class="card" aria-labelledby="mc-sec-gst">
+          <h2 class="card-title" id="mc-sec-gst">GST (required)</h2>
+          <div class="chip-row">
+            <button type="button" class="chip" *ngFor="let g of gstPresets" [class.chip--on]="gstRate === g" [attr.aria-pressed]="gstRate === g" (click)="setGst(g)">{{ g }}%</button>
+            <div class="percent percent--sm"><input id="mc-gst" type="number" class="input" min="0" max="100" step="any" required aria-label="GST rate"
+              [class.input--invalid]="gstError" [attr.aria-invalid]="!!gstError" [(ngModel)]="gstRate" (ngModelChange)="recalc()" /><span>%</span></div>
+          </div>
+          <p class="field-error" *ngIf="gstError" role="alert">{{ gstError }}</p>
+          <p class="result-line"><span>GST on products ({{ fmt(summary.lineRevenue) }})</span><strong>{{ fmt(summary.gstAmount) }}</strong></p>
+        </section>
+
+        <!-- Optional adjustments -->
+        <section class="card">
+          <button type="button" class="collapse-btn" [attr.aria-expanded]="showAdjustments" aria-controls="mc-adjust"
+            (click)="showAdjustments = !showAdjustments">
+            <span class="card-title">Discount &amp; other job costs</span>
+            <span class="collapse-hint">Optional</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" [class.open]="showAdjustments"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div id="mc-adjust" *ngIf="showAdjustments">
+            <div class="grid-3">
+              <div class="field">
+                <label class="label" for="mc-disc">Discount to client</label>
+                <div class="percent"><input id="mc-disc" type="number" class="input" min="0" max="100" step="any" placeholder="0"
+                  [(ngModel)]="discountPct" (ngModelChange)="recalc()" /><span>%</span></div>
+              </div>
+              <div class="field">
+                <label class="label" for="mc-other">Other job costs
+                  <ng-container *ngTemplateOutlet="info; context: { $implicit: 'otherCost' }"></ng-container></label>
+                <div class="money"><span>₹</span><input id="mc-other" type="number" class="input" min="0" step="any" placeholder="0.00"
+                  [(ngModel)]="otherCost" (ngModelChange)="recalc()" /></div>
+              </div>
+              <div class="field">
+                <label class="label" for="mc-fee">Payment fee
+                  <ng-container *ngTemplateOutlet="info; context: { $implicit: 'paymentFee' }"></ng-container></label>
+                <div class="percent"><input id="mc-fee" type="number" class="input" min="0" max="20" step="any" placeholder="0"
+                  [(ngModel)]="paymentFeePct" (ngModelChange)="recalc()" /><span>%</span></div>
+              </div>
+            </div>
+
+            <p class="card-note">Other job costs and the payment fee are added to the client’s invoice without GST. They do not reduce your profit.</p>
+
+            <div class="legacy" *ngIf="hasBilledCharges">
+              <p class="legacy-title">Charges billed to the client</p>
+              <p class="card-note">This job was saved with setup and shipping charged to the client separately. These amounts are on the invoice in place of the setup and shipping costs above. Set them to 0 to charge the costs instead.</p>
+              <div class="grid-3">
+                <div class="field"><label class="label" for="mc-bcount">Setups billed</label>
+                  <input id="mc-bcount" type="number" class="input" min="0" step="any" [(ngModel)]="setupCount" (ngModelChange)="recalc()" /></div>
+                <div class="field"><label class="label" for="mc-bfee">Charge per setup</label>
+                  <div class="money"><span>₹</span><input id="mc-bfee" type="number" class="input" min="0" step="any" [(ngModel)]="setupUnit" (ngModelChange)="recalc()" /></div></div>
+                <div class="field"><label class="label" for="mc-bship">Delivery charge</label>
+                  <div class="money"><span>₹</span><input id="mc-bship" type="number" class="input" min="0" step="any" [(ngModel)]="shipping" (ngModelChange)="recalc()" /></div></div>
+              </div>
+            </div>
+
+          </div>
+        </section>
       </div>
 
-      <!-- Summary Stats -->
-      <div class="panel-block panel-block--dark">
-        <p class="panel-heading">Summary</p>
-        <div class="stat-list">
-          <div class="stat-row">
-            <span class="stat-name">Total Revenue</span>
-            <span class="stat-val">{{ fmt(summary.totalQuote) }}</span>
+      <!-- ════════ D: FINANCIAL SUMMARY ════════ -->
+      <aside class="summary-col" aria-labelledby="mc-sec-d">
+        <div class="summary-head">
+          <h2 class="card-title" id="mc-sec-d">Financial summary</h2>
+          <span class="summary-scope">{{ rows.length > 1 ? 'All ' + rows.length + ' products' : rowName(0) }}</span>
+        </div>
+
+        <h3 class="group-title">Overall order <small>setup and shipping included</small></h3>
+        <div class="metrics">
+          <div class="metric metric--lead metric--wide" [attr.data-tone]="tone(summary.netProfit, summary.lineRevenue)">
+            <span class="metric-name">Overall order profit <ng-container *ngTemplateOutlet="info; context: { $implicit: 'orderProfit' }"></ng-container></span>
+            <strong class="metric-value">{{ fmt(summary.netProfit) }}</strong>
+            <span class="metric-sub">{{ !summary.lineRevenue ? 'Add a selling price' : summary.netProfit > 0 ? '▲ Making a profit' : summary.netProfit < 0 ? '▼ Making a loss' : 'Breaking even' }}</span>
           </div>
-          <div class="stat-row">
-            <span class="stat-name">Total Expenses</span>
-            <span class="stat-val">{{ fmt(summary.totalCost) }}</span>
+          <div class="metric">
+            <span class="metric-name">Total revenue <ng-container *ngTemplateOutlet="info; context: { $implicit: 'revenue' }"></ng-container></span>
+            <strong class="metric-value">{{ fmt(summary.taxableValue) }}</strong>
           </div>
-          <div class="stat-row stat-row--sep">
-            <span class="stat-name">GST Amount ({{ fmtPct(gstRate / 100) }})</span>
-            <span class="stat-val">{{ gstAmount }}</span>
+          <div class="metric">
+            <span class="metric-name">Total order cost <ng-container *ngTemplateOutlet="info; context: { $implicit: 'totalCost' }"></ng-container></span>
+            <strong class="metric-value">{{ fmt(summary.allInCost) }}</strong>
           </div>
-          <div class="stat-row stat-row--profit">
-            <span class="stat-name">Net Profit</span>
-            <span class="stat-val stat-val--profit">{{ fmt(summary.profitSubtotal) }}</span>
+          <div class="metric metric--wide">
+            <span class="metric-name">Fully loaded cost per unit <ng-container *ngTemplateOutlet="info; context: { $implicit: 'loadedCost' }"></ng-container></span>
+            <strong class="metric-value">{{ fmt(summary.loadedCostPerUnit) }}</strong>
+            <span class="metric-sub" *ngIf="summary.totalQty">{{ rows.length > 1 ? 'Average across' : 'Across' }} {{ fmtQty(summary.totalQty) }} units</span>
           </div>
         </div>
-      </div>
 
-      <!-- Margin Health -->
-      <div class="panel-block">
-        <p class="panel-heading">Profit Health</p>
-        <div class="health-gauge">
-          <div class="gauge-bar">
-            <div class="gauge-fill" [style.width]="gaugeWidth(summary.overallMarginPct)"></div>
+        <h3 class="group-title">Product only <small>before setup and shipping</small></h3>
+        <div class="metrics">
+          <div class="metric" [attr.data-tone]="tone(summary.productGrossProfit, summary.lineRevenue)">
+            <span class="metric-name">Product gross profit <ng-container *ngTemplateOutlet="info; context: { $implicit: 'productProfit' }"></ng-container></span>
+            <strong class="metric-value">{{ fmt(summary.productGrossProfit) }}</strong>
           </div>
-          <div class="gauge-pct">{{ fmtPct(summary.overallMarginPct) }}</div>
-        </div>
-        <div class="health-bands">
-          <div class="band band--poor">Poor &lt;20%</div>
-          <div class="band band--fair">Fair 20–35%</div>
-          <div class="band band--ok">Good 35–50%</div>
-          <div class="band band--great">Excellent &gt;50%</div>
-        </div>
-        <div class="health-status" [attr.data-health]="health(summary.overallMarginPct)">
-          {{ healthLabel(summary.overallMarginPct) }}
-        </div>
-      </div>
-
-      <!-- Price Breakdown -->
-      <div class="panel-block panel-block--accent">
-        <p class="panel-heading">Price Breakdown</p>
-        <div class="breakdown-list">
-          <div class="breakdown-row">
-            <span>Subtotal (ex. GST)</span>
-            <strong>{{ fmt(summary.subtotal) }}</strong>
-          </div>
-          <div class="breakdown-row">
-            <span>+ Shipping</span>
-            <strong>{{ fmt(summary.inclDelivery - summary.subtotal) }}</strong>
-          </div>
-          <div class="breakdown-row">
-            <span>+ Setup Fees</span>
-            <strong>{{ fmt(summary.setupTotal) }}</strong>
-          </div>
-          <div class="breakdown-row breakdown-row--total">
-            <span>Grand Total (incl. GST)</span>
-            <strong>{{ fmt(summary.incGst) }}</strong>
+          <div class="metric" [attr.data-tone]="tone(summary.productGrossProfit, summary.lineRevenue)">
+            <span class="metric-name">Margin <ng-container *ngTemplateOutlet="info; context: { $implicit: 'productMargin' }"></ng-container></span>
+            <strong class="metric-value">{{ fmtPct(summary.productMarginPct) }}</strong>
+            <span class="metric-sub">{{ healthLabel(summary.productMarginPct) }}</span>
           </div>
         </div>
-      </div>
 
-    </aside>
+        <h3 class="group-title">Client invoice <small>GST included</small></h3>
+        <dl class="ledger">
+          <div><dt>Products</dt><dd>{{ fmt(summary.lineRevenueGross) }}</dd></div>
+          <div *ngIf="summary.discountAmount"><dt>Discount ({{ discountPct }}%)</dt><dd>{{ fmt(-summary.discountAmount) }}</dd></div>
+          <div><dt>GST on products ({{ gstRate || 0 }}%)</dt><dd>{{ fmt(summary.gstAmount) }}</dd></div>
+          <ng-container *ngIf="!summary.billedFees">
+            <div><dt>Setup</dt><dd>{{ fmt(summary.totalSetup) }}</dd></div>
+            <div><dt>Shipping</dt><dd>{{ fmt(summary.totalShip) }}</dd></div>
+          </ng-container>
+          <div *ngIf="summary.billedFees"><dt>Setup and delivery billed</dt><dd>{{ fmt(summary.billedFees) }}</dd></div>
+          <div *ngIf="summary.otherCost"><dt>Other job costs</dt><dd>{{ fmt(summary.otherCost) }}</dd></div>
+          <div *ngIf="summary.paymentFee"><dt>Payment fee ({{ paymentFeePct }}%)</dt><dd>{{ fmt(summary.paymentFee) }}</dd></div>
+          <div class="ledger-total"><dt>Invoice total</dt><dd>{{ fmt(summary.invoiceTotal) }}</dd></div>
+        </dl>
 
-    <!-- ── MAIN TABLE AREA ── -->
-    <main class="main">
+        <ng-container *ngIf="summary.billedFees">
+          <h3 class="group-title">From product profit to order profit</h3>
+          <dl class="ledger">
+            <div><dt>Product gross profit</dt><dd>{{ fmt(summary.productGrossProfit) }}</dd></div>
+            <div><dt>Setup and delivery billed</dt><dd>+{{ fmt(summary.billedFees) }}</dd></div>
+            <div><dt>Setup and shipping cost</dt><dd>{{ fmt(-summary.oneTimeCost) }}</dd></div>
+            <div class="ledger-total"><dt>Overall order profit</dt><dd>{{ fmt(summary.netProfit) }}</dd></div>
+          </dl>
+        </ng-container>
+      </aside>
+    </div>
 
-      <!-- Table Toolbar -->
+    <!-- ════════ RESULTS TABLE ════════ -->
+    <section class="card table-card" aria-labelledby="mc-results">
       <div class="table-toolbar">
-        <h2 class="table-title">Line Items</h2>
+        <h2 class="card-title" id="mc-results">Results by product</h2>
+        <span class="table-sub" *ngIf="summary.discountAmount">Revenue and profit are after the {{ discountPct }}% discount</span>
         <div class="toolbar-right">
-          <button class="btn btn--ghost" *ngIf="auth.canAccess('margin-calculator', 'create')" (click)="newJob()">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-              <path d="M12 5v14M5 12h14"/>
-            </svg>
-            New Job
-          </button>
-          <button class="btn btn--ghost" (click)="clearRows()">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-              <polyline points="3 6 5 6 21 6"/>
-              <path d="M19 6l-1 14H6L5 6"/>
-              <path d="M9 6V4h6v2"/>
-            </svg>
-            Clear All
-          </button>
-          <button class="btn btn--primary" (click)="addRow()">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="12" y1="5" x2="12" y2="19"/>
-              <line x1="5" y1="12" x2="19" y2="12"/>
-            </svg>
-            Add Item
-          </button>
+          <button class="btn btn--ghost" *ngIf="canSave" (click)="newJob()">New Job</button>
+          <button class="btn btn--ghost" (click)="clearRows()">Clear All</button>
+          <button class="btn btn--primary" (click)="addRow(); form.scrollIntoView({ behavior: 'smooth' })">+ Add product</button>
         </div>
       </div>
 
-      <!-- Table -->
-      <div class="table-wrap" *ngIf="rows.length > 0">
+      <div class="table-wrap" tabindex="0" role="region" aria-labelledby="mc-results">
         <table class="data-table">
           <thead>
-          <tr>
-            <th class="col-item">Product / Service</th>
-            <th class="col-num">Qty</th>
-            <th class="col-num">Cost/Unit</th>
-            <th class="col-num col-calc">Item Cost</th>
-            <th class="col-num">Print/Unit</th>
-            <th class="col-num col-calc">Print Total</th>
-            <th class="col-num">Setup</th>
-            <th class="col-num">Ship</th>
-            <th class="col-num col-calc col-key">Expense</th>
-            <th class="col-num">Sell Price/Unit</th>
-            <th class="col-num col-calc col-key">Revenue</th>
-            <th class="col-num col-calc">Profit/Unit</th>
-            <th class="col-num col-calc">Total Profit</th>
-            <th class="col-num col-calc">Profit %</th>
-            <th class="col-del"></th>
-          </tr>
+            <tr>
+              <th class="col-item">Product / Service</th>
+              <th>Qty</th>
+              <th>Unit Cost</th>
+              <th>Print / Unit</th>
+              <th>Product Cost / Unit <ng-container *ngTemplateOutlet="info; context: { $implicit: 'productCost' }"></ng-container></th>
+              <th>Setup Cost</th>
+              <th>Shipping Cost</th>
+              <th>Total Order Cost <ng-container *ngTemplateOutlet="info; context: { $implicit: 'rowTotalCost' }"></ng-container></th>
+              <th>Fully Loaded Cost / Unit <ng-container *ngTemplateOutlet="info; context: { $implicit: 'loadedCost' }"></ng-container></th>
+              <th>Sell Price / Unit</th>
+              <th>Revenue <ng-container *ngTemplateOutlet="info; context: { $implicit: 'revenue' }"></ng-container></th>
+              <th>Order Profit <ng-container *ngTemplateOutlet="info; context: { $implicit: 'orderProfit' }"></ng-container></th>
+              <th>Margin <ng-container *ngTemplateOutlet="info; context: { $implicit: 'productMargin' }"></ng-container></th>
+              <th>Target Price <ng-container *ngTemplateOutlet="info; context: { $implicit: 'targetPrice' }"></ng-container></th>
+              <th class="col-actions"><span class="sr-only">Actions</span></th>
+            </tr>
           </thead>
           <tbody>
-          <tr *ngFor="let row of rows; let i = index; trackBy: trackById">
-            <td class="col-item">
-              <input type="text" class="cell-input cell-input--text"
-                placeholder="T‑Shirt, Hoodie, Banner…"
-                [(ngModel)]="rows[i].item" (ngModelChange)="recalc()"/>
-            </td>
-            <td class="col-num">
-              <input type="number" class="cell-input" min="0" placeholder="0"
-                [(ngModel)]="rows[i].qty" (ngModelChange)="recalc()"/>
-            </td>
-            <td class="col-num">
-              <input type="number" class="cell-input" min="0" step="0.01" placeholder="0.00"
-                [(ngModel)]="rows[i].unitCost" (ngModelChange)="recalc()"/>
-            </td>
-            <td class="col-num col-calc">
-              <span>{{ fmt(calced[i]?.cog ?? 0) }}</span>
-            </td>
-            <td class="col-num">
-              <input type="number" class="cell-input" min="0" step="0.01" placeholder="0.00"
-                [(ngModel)]="rows[i].decoUnit" (ngModelChange)="recalc()"/>
-            </td>
-            <td class="col-num col-calc">
-              <span>{{ fmt(calced[i]?.decoCost ?? 0) }}</span>
-            </td>
-            <td class="col-num">
-              <input type="number" class="cell-input" min="0" step="0.01" placeholder="0.00"
-                [(ngModel)]="rows[i].setup" (ngModelChange)="recalc()"/>
-            </td>
-            <td class="col-num">
-              <input type="number" class="cell-input" min="0" step="0.01" placeholder="0.00"
-                [(ngModel)]="rows[i].ship" (ngModelChange)="recalc()"/>
-            </td>
-            <td class="col-num col-calc col-key">
-              <span>{{ fmt(calced[i]?.totalCost ?? 0) }}</span>
-            </td>
-            <td class="col-num">
-              <input type="number" class="cell-input" min="0" step="0.01" placeholder="0.00"
-                [(ngModel)]="rows[i].quoteUnit" (ngModelChange)="recalc()"/>
-            </td>
-            <td class="col-num col-calc col-key">
-              <span>{{ fmt(calced[i]?.quoteCost ?? 0) }}</span>
-            </td>
-            <td class="col-num col-calc">
-              <span>{{ fmt(calced[i]?.marginUnit ?? 0) }}</span>
-            </td>
-            <td class="col-num col-calc">
-              <span>{{ fmt(calced[i]?.totalMargin ?? 0) }}</span>
-            </td>
-            <td class="col-num col-calc">
-              <span class="margin-pill" [attr.data-health]="health(calced[i]?.marginPct ?? 0)">
-                {{ fmtPct(calced[i]?.marginPct ?? 0) }}
-              </span>
-            </td>
-            <td class="col-del">
-              <button class="del-btn" (click)="deleteRow(row.id)" title="Remove">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <line x1="18" y1="6" x2="6" y2="18"/>
-                  <line x1="6" y1="6" x2="18" y2="18"/>
-                </svg>
-              </button>
-            </td>
-          </tr>
+            <tr *ngFor="let row of rows; let i = index; trackBy: trackById"
+              [class.row--on]="i === selectedIndex" (click)="select(row.id)">
+              <td class="col-item">
+                <button type="button" class="row-name" (click)="editRow(row.id, form)" title="Edit this product">{{ rowName(i) }}</button>
+                <span class="row-hint" *ngIf="rowStateHint(i) as hint" [class.row-hint--loss]="isLoss(i)">{{ hint }}</span>
+              </td>
+              <td>{{ fmtQty(calcRow(i).qty) }}</td>
+              <td>{{ fmt(row.unitCost && row.unitCost > 0 ? row.unitCost : 0) }}</td>
+              <td>{{ fmt(row.decoUnit && row.decoUnit > 0 ? row.decoUnit : 0) }}</td>
+              <td>{{ fmt(calcRow(i).productCostPerUnit) }}</td>
+              <td>{{ fmt(calcRow(i).setup) }}</td>
+              <td>{{ fmt(calcRow(i).ship) }}</td>
+              <td class="col-key">{{ fmt(calcRow(i).totalCost) }}</td>
+              <td>{{ fmt(calcRow(i).costPerUnit) }}</td>
+              <td>{{ fmt(row.quoteUnit && row.quoteUnit > 0 ? row.quoteUnit : 0) }}</td>
+              <td class="col-key">{{ fmt(calcRow(i).revenue) }}</td>
+              <td class="col-key" [attr.data-tone]="tone(calcRow(i).profit, calcRow(i).productRevenue)">{{ fmt(calcRow(i).profit) }}</td>
+              <td><span class="margin-pill" [attr.data-health]="health(calcRow(i).productMarginPct)">{{ fmtPct(calcRow(i).productMarginPct) }}</span></td>
+              <td>{{ fmt(calcRow(i).targetPrice) }}</td>
+              <td class="col-actions">
+                <div class="row-actions">
+                  <button class="del-btn del-btn--neutral" (click)="duplicateRow(i); $event.stopPropagation()" title="Duplicate product" [attr.aria-label]="'Duplicate ' + rowName(i)">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  </button>
+                  <button class="del-btn" (click)="deleteRow(row.id); $event.stopPropagation()" title="Remove product" [attr.aria-label]="'Remove ' + rowName(i)">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                  </button>
+                </div>
+              </td>
+            </tr>
           </tbody>
-          <tfoot>
-          <tr>
-            <td class="col-item">GRAND TOTAL</td>
-            <td class="col-num">{{ summary.totalQty || "—" }}</td>
-            <td class="col-num"></td>
-            <td class="col-num col-calc">{{ fmt(summary.totalCog) }}</td>
-            <td class="col-num"></td>
-            <td class="col-num col-calc">{{ fmt(summary.totalDecoCost) }}</td>
-            <td class="col-num col-calc">{{ fmt(summary.totalSetup) }}</td>
-            <td class="col-num col-calc">{{ fmt(summary.totalShip) }}</td>
-            <td class="col-num col-calc col-key">{{ fmt(summary.totalCost) }}</td>
-            <td class="col-num"></td>
-            <td class="col-num col-calc col-key">{{ fmt(summary.totalQuote) }}</td>
-            <td class="col-num col-calc">{{ fmt(summary.totalMargin) }}</td>
-            <td class="col-num col-calc">{{ fmt(summary.totalMargin) }}</td>
-            <td class="col-num col-calc">{{ fmtPct(summary.totalMarginPct) }}</td>
-            <td class="col-del"></td>
-          </tr>
+          <tfoot *ngIf="rows.length > 1">
+            <tr>
+              <td class="col-item">Total</td>
+              <td>{{ fmtQty(summary.totalQty) }}</td>
+              <td></td>
+              <td></td>
+              <td></td>
+              <td>{{ fmt(summary.totalSetup) }}</td>
+              <td>{{ fmt(summary.totalShip) }}</td>
+              <td class="col-key">{{ fmt(summary.lineCost) }}</td>
+              <td>{{ summary.totalQty ? fmt(summary.lineCost / summary.totalQty) : '—' }}</td>
+              <td></td>
+              <td class="col-key">{{ fmt(summary.lineRevenue + summary.oneTimeCharged) }}</td>
+              <td class="col-key" [attr.data-tone]="tone(summary.lineProfit + summary.oneTimeCharged, summary.lineRevenue)">{{ fmt(summary.lineProfit + summary.oneTimeCharged) }}</td>
+              <td><span class="margin-pill" [attr.data-health]="health(summary.productMarginPct)">{{ fmtPct(summary.productMarginPct) }}</span></td>
+              <td></td>
+              <td class="col-actions"></td>
+            </tr>
           </tfoot>
         </table>
       </div>
-
-      <!-- Empty State -->
-      <div class="empty-state" *ngIf="rows.length === 0">
-        <div class="empty-icon">◈</div>
-        <p class="empty-text">No line items yet</p>
-        <p class="empty-sub">Click <strong>Add Item</strong> to begin or <strong>load</strong> a saved job</p>
-        <button class="btn btn--primary mt-16" (click)="openDrawer()">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="2" y="7" width="20" height="14" rx="2"/>
-            <path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/>
-          </svg>
-          Open Saved Jobs
-        </button>
-      </div>
-    </main>
+      <p class="table-note" *ngIf="hasAdjustments">Other job costs, the payment fee and billed charges belong to the whole job, so they appear in the financial summary and not in these rows.</p>
+    </section>
   </div>
 
-  <!-- ════════════════════════════════════════
-       JOBS DRAWER (slides in from right)
-       ═════════════════════════════════════════ -->
+  <!-- ════════ JOBS DRAWER ════════ -->
   <div class="drawer-backdrop" *ngIf="drawerOpen" (click)="closeDrawer()"></div>
 
-  <aside class="jobs-drawer" [class.open]="drawerOpen">
-
-    <!-- Drawer Header -->
+  <aside class="jobs-drawer" [class.open]="drawerOpen" aria-label="Saved jobs">
     <div class="drawer-header">
       <div class="drawer-title-row">
         <h3 class="drawer-title">Saved Jobs</h3>
-        <button class="icon-btn" (click)="closeDrawer()">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="18" y1="6" x2="6" y2="18"/>
-            <line x1="6" y1="6" x2="18" y2="18"/>
-          </svg>
+        <button class="icon-btn" (click)="closeDrawer()" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
 
-      <!-- Stats mini bar -->
       <div class="drawer-stats" *ngIf="jobStats">
-        <div class="ds-card">
-          <span class="ds-val">{{ jobStats.totalJobs }}</span>
-          <span class="ds-lbl">Total</span>
-        </div>
-        <div class="ds-card">
-          <span class="ds-val">{{ jobStats.draftCount }}</span>
-          <span class="ds-lbl">Drafts</span>
-        </div>
-        <div class="ds-card">
-          <span class="ds-val">{{ jobStats.finalisedCount }}</span>
-          <span class="ds-lbl">Finalised</span>
-        </div>
-        <div class="ds-card ds-card--highlight">
-          <span class="ds-val">{{ fmtPct(jobStats.avgMarginPct) }}</span>
-          <span class="ds-lbl">Avg Margin</span>
-        </div>
+        <div class="ds-card"><span class="ds-val">{{ jobStats.totalJobs }}</span><span class="ds-lbl">Active</span></div>
+        <div class="ds-card"><span class="ds-val">{{ jobStats.draftCount }}</span><span class="ds-lbl">Drafts</span></div>
+        <div class="ds-card"><span class="ds-val">{{ jobStats.finalisedCount }}</span><span class="ds-lbl">Finalised</span></div>
+        <div class="ds-card ds-card--highlight"><span class="ds-val">{{ fmtPct(statsPct) }}</span><span class="ds-lbl">Avg margin</span></div>
       </div>
 
-      <!-- Search -->
+      <div class="chip-row chip-row--filters" role="tablist">
+        <button type="button" class="chip" [class.chip--on]="jobFilter === 'active'" (click)="setJobFilter('active')">Active</button>
+        <button type="button" class="chip" [class.chip--on]="jobFilter === 'draft'" (click)="setJobFilter('draft')">Drafts</button>
+        <button type="button" class="chip" [class.chip--on]="jobFilter === 'finalised'" (click)="setJobFilter('finalised')">Finalised</button>
+        <button type="button" class="chip" [class.chip--on]="jobFilter === 'archived'" (click)="setJobFilter('archived')">
+          Archived<ng-container *ngIf="jobStats?.archivedCount"> ({{ jobStats?.archivedCount }})</ng-container>
+        </button>
+      </div>
+
       <div class="drawer-search">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-          <circle cx="11" cy="11" r="8"/>
-          <line x1="21" y1="21" x2="16.65" y2="16.65"/>
-        </svg>
-        <input
-          type="text"
-          class="drawer-search-input"
-          placeholder="Search jobs…"
-          [(ngModel)]="jobSearchQuery"
-          (ngModelChange)="onJobSearch()"
-        />
+        <input type="text" class="drawer-search-input" placeholder="Search jobs…" aria-label="Search jobs"
+          [(ngModel)]="jobSearchQuery" (ngModelChange)="onJobSearch()" />
       </div>
 
-      <!-- New Job CTA -->
-      <button class="btn btn--primary btn--full" *ngIf="auth.canAccess('margin-calculator', 'create')" (click)="newJob()">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <line x1="12" y1="5" x2="12" y2="19"/>
-          <line x1="5" y1="12" x2="19" y2="12"/>
-        </svg>
-        Start New Job
-      </button>
+      <button class="btn btn--primary btn--full" *ngIf="canSave" (click)="newJob()">Start New Job</button>
     </div>
 
-    <!-- Loading Skeleton -->
     <div class="drawer-loading" *ngIf="jobsListLoading">
       <div class="skeleton-job" *ngFor="let i of [1,2,3,4]"></div>
     </div>
 
-    <!-- Jobs List -->
     <div class="drawer-list" *ngIf="!jobsListLoading">
-      <div
-        class="job-card"
-        *ngFor="let job of jobsList"
-        (click)="loadJobFromDrawer(job)"
-        [class.job-card--active]="job._id === currentJobId"
-      >
+      <div class="job-card" *ngFor="let job of jobsList" (click)="loadJobFromDrawer(job)"
+        [class.job-card--active]="job._id === currentJobId" role="button" tabindex="0" (keydown.enter)="loadJobFromDrawer(job)">
         <div class="job-card-top">
-          <div class="job-card-name">
-            {{ job.jobName || 'Untitled Job' }}
-          </div>
-          <span class="status-badge" [class]="statusBadgeClass(job.status)">
-            {{ job.status }}
-          </span>
+          <div class="job-card-name">{{ job.jobName || 'Untitled job' }}</div>
+          <span class="status-badge" [ngClass]="statusBadgeClass(job.status)">{{ job.status }}</span>
         </div>
-
         <div class="job-card-meta">
-          <span class="jc-meta-item">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-              <rect x="3" y="4" width="18" height="18" rx="2"/>
-              <line x1="16" y1="2" x2="16" y2="6"/>
-              <line x1="8" y1="2" x2="8" y2="6"/>
-              <line x1="3" y1="10" x2="21" y2="10"/>
-            </svg>
-            {{ formatDate(job.createdAt) }}
-          </span>
-          <span class="jc-meta-item" *ngIf="job.summary['grandTotal']">
-            {{ fmt(job.summary['grandTotal']) }}
-          </span>
-          <span class="jc-margin-pill" *ngIf="job.summary['overallMarginPct'] !== undefined"
-            [attr.data-health]="health(job.summary['overallMarginPct'])">
-            {{ fmtPct(job.summary['overallMarginPct']) }}
+          <span class="jc-meta-item">{{ formatDate(job.updatedAt || job.createdAt) }}</span>
+          <span class="jc-meta-item" *ngIf="job.summary['grandTotal']">{{ fmt(job.summary['grandTotal']) }} ex GST</span>
+          <span class="jc-margin-pill" *ngIf="jobMargin(job) !== null" [attr.data-health]="health(jobMargin(job))">
+            {{ fmtPct(jobMargin(job)) }} margin
           </span>
         </div>
-
-        <!-- Quick actions -->
-        <div class="job-card-actions" *ngIf="auth.canAccess('margin-calculator', 'create')">
-          <button class="jca-btn" (click)="duplicateJob(job, $event)" title="Duplicate">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-              <rect x="9" y="9" width="13" height="13" rx="2"/>
-              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-            </svg>
-            Duplicate
-          </button>
-          <button class="jca-btn jca-btn--danger" (click)="archiveJob(job, $event)" title="Archive">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-              <polyline points="21 8 21 21 3 21 3 8"/>
-              <rect x="1" y="3" width="22" height="5"/>
-              <line x1="10" y1="12" x2="14" y2="12"/>
-            </svg>
-            Archive
-          </button>
+        <div class="job-card-actions" *ngIf="canSave">
+          <button class="jca-btn" (click)="duplicateJob(job, $event)" title="Duplicate">Duplicate</button>
+          <button class="jca-btn jca-btn--danger" *ngIf="job.status !== 'archived'" (click)="setJobStatus(job, 'archived', $event)" title="Archive">Archive</button>
+          <button class="jca-btn" *ngIf="job.status === 'archived'" (click)="setJobStatus(job, 'draft', $event)" title="Restore to drafts">Restore</button>
         </div>
       </div>
 
-      <!-- Empty drawer state -->
       <div class="drawer-empty" *ngIf="jobsList.length === 0">
         <div class="drawer-empty-icon">📋</div>
         <p>No jobs found</p>
-        <span>Click "Start New Job" above</span>
+        <span *ngIf="jobFilter === 'active' && !jobSearchQuery">Save a job to see it here.</span>
       </div>
     </div>
   </aside>
 
 </div>
 
+<div class="tooltip" *ngIf="tip as t" role="tooltip" [style.left.px]="t.left" [style.top.px]="t.top">{{ t.text }}</div>
+
 <!-- Toast -->
-<div class="toast" [class.show]="toastVisible">
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-    <polyline points="20 6 9 17 4 12"/>
-  </svg>
+<div class="toast" [class.show]="toastVisible" role="status" aria-live="polite">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
   <span>{{ toastMessage }}</span>
 </div>

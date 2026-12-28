@@ -1,28 +1,46 @@
 'use strict';
 
 const QuoteTracking = require('../models/quote.tracking');
+const logger = require('../utils/logger');
 const {
   dateLabel,
   fetchPage,
-  fetchAllQuotes,
   fetchRazorpayPaymentMap,
   loadTenant: loadTenantRaw,
   normalise,
+  matchesSearch,
   autoDetectFromRazorpay,
   mergeTracking,
-  resolvePayStatus,
+  eligiblePayments,
+  round2,
 } = require('../services/quoteTracking.service');
+const {
+  getSyncedQuotes,
+  getSyncStatus: getCrmSyncStatus,
+  findSyncedQuote,
+} = require('../services/crmSync.service');
+const { paymentDateProblem, trackingProblem } = require('../utils/trackingValidation');
+const trackingImport = require('../services/trackingImport.service');
 
 /* ── Tiny helpers ────────────────────────────────────────────────────────── */
-
-const asyncHandler = (fn) => (req, res, next) =>
-  Promise.resolve(fn(req, res, next)).catch(next);
 
 const ok = (res, data = {}, message = 'Success') =>
   res.json({ success: true, message, data });
 
 const fail = (res, message = 'Something went wrong', status = 400) =>
   res.status(status).json({ success: false, message });
+
+// CRM failures carry a specific, safe message (status code + CRM response
+// excerpt, never credentials). Send it to the client instead of letting the
+// global handler turn it into a generic 500 the dashboard can't explain.
+const asyncHandler = (fn) => (req, res, next) =>
+  Promise.resolve(fn(req, res, next)).catch((err) => {
+    if (err?.isCrmError && !res.headersSent) {
+      logger.warn(`[CRM] ${req.method} ${req.baseUrl}${req.path} → ${err.message}`);
+      return fail(res, err.message, err.status && err.status < 500 ? err.status : 502);
+    }
+    return next(err);
+  });
 
 // Adapts the service's { tenant, apiKey } | { error, status } shape onto the
 // existing res.json(...)-on-failure calling convention this controller used.
@@ -44,13 +62,15 @@ exports.getQuotes = asyncHandler(async (req, res) => {
   const limit      = Math.min(200, parseInt(req.query.limit)      || 25);
   const startAfter = Math.max(0,   parseInt(req.query.startAfter) || 0);
 
-  // Fetch CRM quotes + Razorpay payments in parallel
-  const [raw, rzpMap] = await Promise.all([
-    search ? fetchPage(apiKey, { search, limit, startAfter }) : fetchAllQuotes(apiKey),
+  // Always the full locally synced copy; a search filters it here. Searching
+  // used to call the CRM live for a single page (limit 25), so a search or a
+  // filtered view never showed more than one page of matches.
+  const [{ quotes: raw, sync }, rzpMap] = await Promise.all([
+    getSyncedQuotes(tenant, apiKey),
     fetchRazorpayPaymentMap(tenant),
   ]);
 
-  const quotes = raw.map(normalise);
+  const quotes = raw.map(normalise).filter(q => matchesSearch(q, search));
 
   // Fetch all QuoteTracking records for this tenant in one query
   const trackingRecords = await QuoteTracking.find({ tenantId: tenant._id }).lean();
@@ -114,6 +134,7 @@ exports.getQuotes = asyncHandler(async (req, res) => {
     limit,
     startAfter,
     search,
+    sync,
   });
 });
 
@@ -126,13 +147,22 @@ exports.getQuoteStats = asyncHandler(async (req, res) => {
 
   const { tenant, apiKey } = loaded;
 
-  const [raw, trackingRecords] = await Promise.all([
-    fetchAllQuotes(apiKey),
+  // Same merged view the quotes list returns (synced CRM data + tracking +
+  // Razorpay auto-detect), so the dashboard's numbers always match the
+  // Tracking/Quotations pages. This used to merge tracking only, so a
+  // Razorpay-paid quote showed as paid in the list but pending in the stats.
+  const [{ quotes: raw, sync }, trackingRecords, rzpMap] = await Promise.all([
+    getSyncedQuotes(tenant, apiKey),
     QuoteTracking.find({ tenantId: tenant._id }).lean(),
+    fetchRazorpayPaymentMap(tenant),
   ]);
 
-  const quotes       = raw.map(normalise);
-  const trackingMap  = new Map(trackingRecords.map(t => [String(t.quoteId), t]));
+  const trackingMap = new Map(trackingRecords.map(t => [String(t.quoteId), t]));
+  const quotes = raw.map(normalise).map((q) => {
+    const rzpPayment = rzpMap?.byQuotationNo?.get(q.quoteNumber)
+                    ?? rzpMap?.byQuotationNo?.get(String(q.quoteId));
+    return mergeTracking(q, trackingMap.get(String(q.quoteId)), rzpPayment);
+  });
 
   let totalRevenue    = 0;
   let pendingRevenue  = 0;
@@ -142,22 +172,28 @@ exports.getQuoteStats = asyncHandler(async (req, res) => {
   let failedCount     = 0;
   let partialCount    = 0;
   let overdueCount    = 0;
+  let monthRevenue    = 0;
+  let todayRevenue    = 0;
+  const approval = { approved: 0, rejected: 0, pending: 0, draft: 0 };
+  let expiredCount = 0;
+  const customers = new Set();
 
   const now = new Date();
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  const dayStart   = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 
   for (const q of quotes) {
-    const t   = trackingMap.get(String(q.quoteId));
-    const pay = t?.paymentStatus ?? resolvePayStatus(q);
-    const exp = q.expiryDate ?? '';
-    const isOverdue = exp && new Date(exp) < now && !['paid', 'partially_paid'].includes(pay);
+    const pay  = q.paymentStatus;
+    const paid = q.paidAmount ?? 0;
+    const isOverdue = q.isExpired && !['paid', 'partially_paid'].includes(pay);
 
     if (pay === 'paid') {
       paidCount++;
-      totalRevenue += t?.paidAmount ?? q.amount;
+      totalRevenue += paid || q.amount;
     } else if (pay === 'partially_paid') {
       partialCount++;
-      totalRevenue    += t?.paidAmount ?? 0;
-      pendingRevenue  += q.amount - (t?.paidAmount ?? 0);
+      totalRevenue   += paid;
+      pendingRevenue += q.amount - paid;
     } else if (pay === 'failed') {
       failedCount++;
     } else {
@@ -167,15 +203,31 @@ exports.getQuoteStats = asyncHandler(async (req, res) => {
 
     if (isOverdue) {
       overdueCount++;
-      overdueRevenue += q.amount - (t?.paidAmount ?? 0);
+      overdueRevenue += q.amount - paid;
     }
+
+    // Period revenue by each payment's own date — the rule Royalty and the
+    // Super Admin dashboard already use.
+    if (pay === 'paid' || pay === 'partially_paid') {
+      for (const p of eligiblePayments(q)) {
+        const d = p.date ? new Date(p.date) : null;
+        if (!d || !(p.amount > 0)) continue;
+        if (d >= monthStart) monthRevenue += p.amount;
+        if (d >= dayStart)   todayRevenue += p.amount;
+      }
+    }
+
+    approval[q.approvalStatus] = (approval[q.approvalStatus] ?? 0) + 1;
+    if (q.isExpired) expiredCount++;
+    const customerKey = q.customerId || q.email;
+    if (customerKey) customers.add(customerKey);
   }
 
   return ok(res, {
     total:          quotes.length,
-    totalRevenue,
-    pendingRevenue,
-    overdueRevenue,
+    totalRevenue:   round2(totalRevenue),
+    pendingRevenue: round2(pendingRevenue),
+    overdueRevenue: round2(overdueRevenue),
     paidCount,
     pendingCount,
     failedCount,
@@ -183,6 +235,18 @@ exports.getQuoteStats = asyncHandler(async (req, res) => {
     overdueCount,
     conversionRate: quotes.length ? Math.round((paidCount / quotes.length) * 100) : 0,
     avgDealSize:    quotes.length ? Math.round(quotes.reduce((s, q) => s + q.amount, 0) / quotes.length) : 0,
+    // Added fields (existing consumers ignore them)
+    monthRevenue:   round2(monthRevenue),
+    todayRevenue:   round2(todayRevenue),
+    convertedCount: paidCount + partialCount,
+    approvedCount:  approval.approved,
+    rejectedCount:  approval.rejected,
+    awaitingApprovalCount: approval.pending,
+    draftCount:     approval.draft,
+    expiredCount,
+    customerCount:  customers.size,
+    pipelineValue:  round2(quotes.reduce((s, q) => s + (q.amount || 0), 0)),
+    sync,
   });
 });
 
@@ -196,17 +260,23 @@ exports.getQuoteById = asyncHandler(async (req, res) => {
   const { tenant, apiKey } = loaded;
   const { quoteId }        = req.params;
 
-  const [raw, tracking, rzpMap] = await Promise.all([
-    fetchPage(apiKey, { search: quoteId, limit: 25, startAfter: 0 }),
+  // Synced copy first (works even when the CRM is slow or down); fall back to
+  // the CRM's live search for a quote created since the last sync.
+  const findLive = async () => {
+    const raw = await fetchPage(apiKey, { search: quoteId, limit: 25, startAfter: 0 });
+    return raw.find(q =>
+      q._id               === quoteId ||
+      q.id                === quoteId ||
+      String(q.ticket_number) === quoteId,
+    ) ?? null;
+  };
+
+  const [stored, tracking, rzpMap] = await Promise.all([
+    findSyncedQuote(tenant._id, quoteId),
     QuoteTracking.findOne({ tenantId: tenant._id, quoteId }).lean(),
     fetchRazorpayPaymentMap(tenant),
   ]);
-
-  const found = raw.find(q =>
-    q._id               === quoteId ||
-    q.id                === quoteId ||
-    String(q.ticket_number) === quoteId,
-  );
+  const found = stored ?? await findLive();
 
   if (!found) return fail(res, `Quote "${quoteId}" not found.`, 404);
 
@@ -215,7 +285,11 @@ exports.getQuoteById = asyncHandler(async (req, res) => {
                   ?? rzpMap?.byQuotationNo?.get(String(quote.quoteId));
   const merged     = mergeTracking(quote, tracking, rzpPayment);
 
-  return ok(res, merged);
+  return ok(res, {
+    ...merged,
+    balanceDue: round2(Math.max(0, (merged.amount ?? 0) - (merged.paidAmount ?? 0))),
+    payments: eligiblePayments(merged),
+  });
 });
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -230,18 +304,42 @@ exports.searchQuotes = asyncHandler(async (req, res) => {
     status, dateFrom, dateTo,
   } = req.body;
 
-  const raw = await fetchPage(loaded.apiKey, {
-    search:     String(search).trim(),
-    limit:      Math.min(200, parseInt(limit)      || 25),
-    startAfter: Math.max(0,   parseInt(startAfter) || 0),
-  });
+  // Filters run over every synced quote (merged with tracking), not over one
+  // live CRM page of `limit` quotes as before — that returned a handful of
+  // matches out of the first 25 and hid the rest.
+  const { tenant, apiKey } = loaded;
+  const [{ quotes: raw }, trackingRecords, rzpMap] = await Promise.all([
+    getSyncedQuotes(tenant, apiKey),
+    QuoteTracking.find({ tenantId: tenant._id }).lean(),
+    fetchRazorpayPaymentMap(tenant),
+  ]);
+  const trackingMap = new Map(trackingRecords.map(t => [String(t.quoteId), t]));
 
-  let quotes = raw.map(normalise);
-  if (status)   quotes = quotes.filter(q => (q.clientApprovalStatus ?? q.status ?? '').toLowerCase() === status.toLowerCase());
+  const wanted = String(status ?? '').trim().toLowerCase();
+  const snake  = (v) => String(v ?? '').trim().toLowerCase().replace(/\s+/g, '_');
+  let quotes = raw.map(normalise)
+    .filter(q => matchesSearch(q, search))
+    .map((q) => {
+      const rzpPayment = rzpMap?.byQuotationNo?.get(q.quoteNumber)
+                      ?? rzpMap?.byQuotationNo?.get(String(q.quoteId));
+      return mergeTracking(q, trackingMap.get(String(q.quoteId)), rzpPayment);
+    });
+
+  if (wanted) {
+    quotes = quotes.filter(q => [
+      q.approvalStatus, q.clientApprovalStatus, q.status, q.paymentStatus, snake(q.quotationStatus),
+      q.isExpired ? 'expired' : '',
+    ].some(v => snake(v) === snake(wanted)));
+  }
   if (dateFrom) quotes = quotes.filter(q => q.createdAt && new Date(q.createdAt) >= new Date(dateFrom));
   if (dateTo)   quotes = quotes.filter(q => q.createdAt && new Date(q.createdAt) <= new Date(dateTo + 'T23:59:59'));
 
-  return ok(res, { quotes, total: quotes.length, startAfter, limit, search });
+  return ok(res, {
+    quotes, total: quotes.length,
+    startAfter: Math.max(0, parseInt(startAfter) || 0),
+    limit: Math.min(200, parseInt(limit) || 25),
+    search,
+  });
 });
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -255,8 +353,8 @@ exports.syncAllRazorpay = asyncHandler(async (req, res) => {
 
   const { tenant, apiKey } = loaded;
 
-  const [raw, rzpMap] = await Promise.all([
-    fetchAllQuotes(apiKey),
+  const [{ quotes: raw }, rzpMap] = await Promise.all([
+    getSyncedQuotes(tenant, apiKey),
     fetchRazorpayPaymentMap(tenant),
   ]);
 
@@ -317,6 +415,17 @@ exports.syncAllRazorpay = asyncHandler(async (req, res) => {
 });
 
 /* ══════════════════════════════════════════════════════════════════════════
+   GET /tenant/quotes/sync-status
+   Live-sync health for Settings → CRM. There is no manual sync endpoint:
+   every quotes read pulls from the CRM when the stored copy is stale.
+   ══════════════════════════════════════════════════════════════════════════ */
+exports.getSyncStatus = asyncHandler(async (req, res) => {
+  const loaded = await loadTenant(req.user.id, res);
+  if (!loaded) return;
+  return ok(res, await getCrmSyncStatus(loaded.tenant._id, { includeRuns: true }));
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
    PATCH /tenant/quotes/:quoteId/track
    Manual update (bank transfer, cash, NEFT, etc.) + admin overrides.
    Setting _adminOverride = true prevents auto-sync from overwriting.
@@ -333,6 +442,11 @@ exports.updateTracking = asyncHandler(async (req, res) => {
     'paidAmount', 'bankTransferRef', 'bankTransferNotes',
     'notes', 'paidAt',
   ];
+
+  // Bad values used to reach Mongoose (runValidators) and come back as a
+  // generic 500 "Something went wrong."; check them here with real messages.
+  const problem = trackingProblem(req.body);
+  if (problem) return fail(res, problem, 422);
 
   const setPayload = {};
   for (const key of ALLOWED) {
@@ -378,6 +492,35 @@ exports.updateTracking = asyncHandler(async (req, res) => {
 });
 
 /* ══════════════════════════════════════════════════════════════════════════
+   POST /tenant/quotes/import-tracking
+   Bulk tracking update from an imported file. dryRun: true only reports what
+   would change; the import itself sends each row's previewed changes back as
+   `expected`, and rows that changed in the meantime are refused.
+   ══════════════════════════════════════════════════════════════════════════ */
+exports.importTracking = asyncHandler(async (req, res) => {
+  const { rows, dryRun, tzOffset, fileName } = req.body ?? {};
+  if (!Array.isArray(rows) || !rows.length) return fail(res, 'There are no rows to import.', 422);
+  if (rows.length > trackingImport.MAX_ROWS) {
+    return fail(res, `Send at most ${trackingImport.MAX_ROWS} rows at a time.`, 422);
+  }
+
+  const loaded = await loadTenant(req.user.id, res);
+  if (!loaded) return;
+
+  const offset = Number(tzOffset);
+  const results = await trackingImport.runImport({
+    ...loaded,
+    rows,
+    // Anything but an explicit false is a preview, so a malformed request never writes.
+    dryRun: dryRun !== false,
+    tzOffset: Number.isFinite(offset) && Math.abs(offset) <= 840 ? offset : 0,
+    fileName: String(fileName ?? '').slice(0, 80),
+    userId: req.user.id,
+  });
+  return ok(res, { results });
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
    POST /tenant/quotes/:quoteId/manual-payment
    Dedicated endpoint for recording manual payments (bank transfer, cash, etc.)
    Validates amounts and builds a proper timeline automatically.
@@ -398,14 +541,30 @@ exports.recordManualPayment = asyncHandler(async (req, res) => {
     totalAmount,      // quote total (passed from frontend to avoid re-fetch)
   } = req.body;
 
-  if (!amount || amount <= 0)  return fail(res, 'Amount must be greater than 0');
-  if (!method)                 return fail(res, 'Payment method is required');
+  // `!amount || amount <= 0` let non-numeric input ("abc") through as NaN.
+  const amt = Number(amount);
+  if (!Number.isFinite(amt) || amt <= 0) return fail(res, 'Enter a payment amount greater than 0.', 422);
+  if (typeof method !== 'string' || !method.trim()) return fail(res, 'Select a payment method.', 422);
+  if (method.length > 50) return fail(res, 'Payment method must be at most 50 characters.', 422);
+  if (referenceNumber && String(referenceNumber).length > 100) return fail(res, 'Reference number must be at most 100 characters.', 422);
+  if (notes && String(notes).length > 500) return fail(res, 'Notes must be at most 500 characters.', 422);
+  const dateProblem = paymentDateProblem(paymentDate);
+  if (dateProblem) return fail(res, dateProblem, 422);
 
   // Load existing tracking to calculate running paidAmount
-  const existing = await QuoteTracking.findOne({ tenantId: tenant._id, quoteId }).lean();
+  const [existing, storedQuote] = await Promise.all([
+    QuoteTracking.findOne({ tenantId: tenant._id, quoteId }).lean(),
+    findSyncedQuote(tenant._id, quoteId),
+  ]);
   const prevPaid = existing?.paidAmount ?? 0;
-  const newPaid  = prevPaid + Number(amount);
-  const total    = Number(totalAmount ?? 0);
+  const newPaid  = round2(prevPaid + amt);
+  // Prefer the quote total from the synced CRM copy over the one the browser sends.
+  const total    = Number(storedQuote?.quote_amount ?? totalAmount ?? 0) || 0;
+
+  if (total > 0 && newPaid > total + 0.01) {
+    const due = Math.max(0, round2(total - prevPaid));
+    return fail(res, `Amount exceeds the balance due (₹${due.toLocaleString('en-IN')}).`, 422);
+  }
 
   const paymentStatus = total > 0 && newPaid >= total
     ? 'paid'
@@ -417,7 +576,7 @@ exports.recordManualPayment = asyncHandler(async (req, res) => {
   const dateStr = paidAt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 
   const timelineEvent = [
-    `Manual payment: ₹${Number(amount).toLocaleString('en-IN')} via ${method}`,
+    `Manual payment: ₹${amt.toLocaleString('en-IN')} via ${method}`,
     referenceNumber ? `Ref: ${referenceNumber}` : '',
     notes ? `(${notes})` : '',
   ].filter(Boolean).join(' · ');
@@ -445,7 +604,7 @@ exports.recordManualPayment = asyncHandler(async (req, res) => {
       // only the running total. Purely additive: existing fields/behavior
       // above are unchanged.
       manualPayments: {
-        amount: Number(amount),
+        amount: amt,
         method,
         referenceNumber: referenceNumber ?? '',
         paymentDate: paidAt,
