@@ -13,6 +13,8 @@ import {
 } from '../services/tracking';
 import { Auth } from '../services/auth';
 import { describeHttpError } from '../services/api-error';
+import { TrackingExport } from './tracking-export';
+import { TrackingImport } from './tracking-import';
 
 const AVATAR_PALETTE = [
   '#1d4ed8', '#0891b2', '#059669', '#7c3aed',
@@ -23,7 +25,7 @@ const AVATAR_PALETTE = [
 @Component({
   selector: 'app-tracking',
   standalone: true,
-  imports: [CommonModule, FormsModule, DecimalPipe],
+  imports: [CommonModule, FormsModule, DecimalPipe, TrackingExport, TrackingImport],
   templateUrl: './tracking.html',
   styleUrls: ['./tracking.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -100,6 +102,10 @@ export class Tracking implements OnInit, OnDestroy {
   manualPayErr = '';
   manualPayPct: number | null = null;
   manualPayForm: ManualPaymentForm = this.blankManualForm();
+
+  // ── Import / export dialogs ───────────────────────────────────────────────
+  exportOpen = false;
+  importOpen = false;
 
   // ── Toast ─────────────────────────────────────────────────────────────────
   showToast = false;
@@ -836,30 +842,12 @@ export class Tracking implements OnInit, OnDestroy {
       });
   }
 
-  // ─── CSV export ────────────────────────────────────────────────────────────
+  // ─── Import / export ───────────────────────────────────────────────────────
 
-  exportCSV(): void {
-    const headers = [
-      'Ticket #', 'Quote Name', 'Customer', 'Email', 'Phone',
-      'Amount (INR)', 'Paid Amount', 'Balance Due', 'Pay Status', 'Method',
-      'Quot. Status', 'Created', 'Paid On', 'Expires', 'Bank Ref', 'Notes',
-    ];
-    const rows = this.filteredRecords.map(r => [
-      r.ticketNumber, r.quoteName, r.customerName, r.customerEmail, r.customerPhone,
-      r.amount, r.paidAmount, Math.max(0, r.amount - (r.paidAmount ?? 0)),
-      r.paymentStatus, r.paymentMethod,
-      r.quotationStatus, r.createdAt, r.paidAt, r.expiresAt, r.bankTransferRef, r.notes,
-    ]);
-    const csv = [headers, ...rows]
-      .map(row => row.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(','))
-      .join('\n');
-    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    Object.assign(document.createElement('a'), {
-      href: url, download: `tracking-${new Date().toISOString().split('T')[0]}.csv`,
-    }).click();
-    URL.revokeObjectURL(url);
-  }
+  onExported(message: string): void { this.showToastMsg(message, 'success'); }
+
+  /** Quotes were updated: refresh the table behind the dialog. */
+  onImported(): void { this.loadAll(false); }
 
   // ─── Clipboard ─────────────────────────────────────────────────────────────
 

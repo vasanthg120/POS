@@ -1,0 +1,189 @@
+<div class="io-overlay"></div>
+<div class="io-dialog io-dialog--wide" role="dialog" aria-modal="true" aria-labelledby="imp-title" cdkTrapFocus cdkTrapFocusAutoCapture>
+  <header class="io-head">
+    <div>
+      <h2 id="imp-title">Import tracking updates</h2>
+      <p>Update many quotes at once from a file. Nothing is saved until you confirm.</p>
+    </div>
+    <button type="button" class="io-close" aria-label="Close" (click)="close()" [disabled]="busy === 'import'">&times;</button>
+  </header>
+
+  <ol class="io-steps">
+    <li *ngFor="let s of steps; let i = index" [class.is-current]="i === stepIndex" [class.is-done]="i < stepIndex"
+      [attr.aria-current]="i === stepIndex ? 'step' : null">
+      <span class="io-step-no">{{ i < stepIndex ? '✓' : i + 1 }}</span><span class="io-step-label">{{ s.label }}</span>
+    </li>
+  </ol>
+
+  <div class="io-body">
+    <div class="io-alert io-alert--err" role="alert" *ngIf="error">{{ error }}</div>
+
+    <!-- ── 1. File ── -->
+    <ng-container *ngIf="step === 'file'">
+      <label class="drop" [class.is-over]="dragging" (dragover)="$event.preventDefault(); dragging = true"
+        (dragleave)="dragging = false" (drop)="onDrop($event)">
+        <input #picker type="file" class="drop-input" [accept]="accept" (change)="onPick(picker)" [disabled]="!!busy" />
+        <strong>{{ busy === 'read' ? 'Reading file…' : 'Drop a file here, or click to choose' }}</strong>
+        <span>Excel (.xlsx, .xls), OpenDocument (.ods), CSV, TSV or JSON · up to 5 MB</span>
+      </label>
+
+      <button type="button" class="io-link" [attr.aria-expanded]="pasteOpen" (click)="pasteOpen = !pasteOpen">
+        {{ pasteOpen ? 'Hide paste box' : 'Or paste cells copied from Excel or Google Sheets' }}
+      </button>
+      <div class="paste" *ngIf="pasteOpen">
+        <textarea rows="6" [(ngModel)]="pasteText" aria-label="Pasted cells"
+          placeholder="Copy the cells including the heading row, then paste here"></textarea>
+        <button type="button" class="io-btn" (click)="usePaste()" [disabled]="!pasteText.trim()">Use pasted cells</button>
+      </div>
+
+      <div class="io-card">
+        <div>
+          <strong>First time? Start from your own quotes</strong>
+          <p>Download your {{ all.length | number }} quotes, change the cells you need, then upload the file here.</p>
+        </div>
+        <div class="io-card-actions">
+          <button type="button" class="io-btn" (click)="downloadTemplate('xlsx')" [disabled]="!!busy || !all.length">Excel template</button>
+          <button type="button" class="io-btn" (click)="downloadTemplate('csv')" [disabled]="!!busy || !all.length">CSV template</button>
+        </div>
+      </div>
+
+      <ul class="io-tips">
+        <li>Rows are matched by <b>Quote No</b>.</li>
+        <li>You can update stage, payment status, paid amount, method, payment date, reference and notes.</li>
+        <li>Blank cells keep their current value.</li>
+        <li>New quotes are created in your CRM, not by import.</li>
+      </ul>
+    </ng-container>
+
+    <!-- ── 2. Match columns ── -->
+    <ng-container *ngIf="step === 'match'">
+      <div class="io-filebar">
+        <strong>{{ fileName }}</strong><span>{{ dataRowCount | number }} rows</span>
+        <label *ngIf="sheets.length > 1">Sheet
+          <select [ngModel]="sheetIndex" (ngModelChange)="selectSheet(+$event)" name="sheet">
+            <option *ngFor="let s of sheets; let i = index" [value]="i">{{ s.name }}</option>
+          </select>
+        </label>
+        <label>Headings are on row
+          <input type="number" min="1" [max]="sheet?.rows?.length ?? 1" [ngModel]="headerRow + 1"
+            (change)="setHeaderRow(+hr.value - 1); hr.value = '' + (headerRow + 1)" #hr name="headerRow" />
+        </label>
+      </div>
+
+      <div class="io-alert io-alert--warn" *ngIf="mapping.ticketNumber < 0">
+        Choose the column that holds the quote number. It tells us which quote each row updates.
+      </div>
+      <div class="io-alert io-alert--warn" *ngIf="mapping.ticketNumber >= 0 && !hasMappedField">
+        Choose at least one column to update.
+      </div>
+
+      <div class="map">
+        <div class="map-row map-row--head"><span>Tracking field</span><span>Column in your file</span><span>First value</span></div>
+        <div class="map-row">
+          <label for="map-ticketNumber">Quote No <em>Required</em></label>
+          <select id="map-ticketNumber" [(ngModel)]="mapping.ticketNumber" name="ticketNumber">
+            <option [ngValue]="-1">Choose a column…</option>
+            <option *ngFor="let h of headers; let i = index" [ngValue]="i">{{ h }}</option>
+          </select>
+          <span class="map-sample">{{ sample('ticketNumber') }}</span>
+        </div>
+        <div class="map-row" *ngFor="let f of fields">
+          <label [for]="'map-' + f.key" [title]="f.hint">{{ f.label }}</label>
+          <select [id]="'map-' + f.key" [(ngModel)]="mapping[f.key]" [name]="f.key">
+            <option [ngValue]="-1">Do not import</option>
+            <option *ngFor="let h of headers; let i = index" [ngValue]="i">{{ h }}</option>
+          </select>
+          <span class="map-sample">{{ sample(f.key) }}</span>
+        </div>
+      </div>
+    </ng-container>
+
+    <!-- ── 3. Review ── -->
+    <ng-container *ngIf="step === 'review'">
+      <div class="tabs" role="group" aria-label="Show rows">
+        <button type="button" [class.is-on]="filter === 'update'" [attr.aria-pressed]="filter === 'update'" (click)="setFilter('update')">Will change <b>{{ counts.update | number }}</b></button>
+        <button type="button" class="tab--err" [class.is-on]="filter === 'error'" [attr.aria-pressed]="filter === 'error'" (click)="setFilter('error')">Problems <b>{{ counts.error | number }}</b></button>
+        <button type="button" [class.is-on]="filter === 'unchanged'" [attr.aria-pressed]="filter === 'unchanged'" (click)="setFilter('unchanged')">No change <b>{{ counts.unchanged | number }}</b></button>
+        <button type="button" [class.is-on]="filter === 'all'" [attr.aria-pressed]="filter === 'all'" (click)="setFilter('all')">All <b>{{ counts.all | number }}</b></button>
+      </div>
+
+      <div class="io-alert io-alert--warn" *ngIf="counts.error">
+        {{ counts.error | number }} row{{ counts.error === 1 ? ' has a problem' : 's have problems' }} and will be skipped.
+        <button type="button" class="io-link" (click)="downloadProblems(problemRows)">Download the list</button>
+      </div>
+      <div class="io-alert" *ngIf="!counts.update && !counts.error">Everything in this file already matches Tracking. There is nothing to import.</div>
+
+      <div class="rev-select" *ngIf="filter === 'update' && counts.update">
+        <button type="button" class="io-link" (click)="toggleAll(selectedCount !== counts.update)">
+          {{ selectedCount === counts.update ? 'Untick all' : 'Tick all' }}
+        </button>
+      </div>
+
+      <ul class="rev">
+        <li *ngFor="let r of visibleRows.slice(0, shown); trackBy: trackRow" class="rev-row" [class.is-off]="r.status === 'update' && !r.include"
+          [class.rev-row--err]="r.status === 'error'">
+          <label class="rev-id">
+            <input type="checkbox" *ngIf="r.status === 'update'" [(ngModel)]="r.include" [attr.aria-label]="'Import quote ' + r.ticketNumber" />
+            <span><b>{{ r.ticketNumber || 'No quote number' }}</b><small>{{ r.customerName }}</small><small>File row {{ r.row }}</small></span>
+          </label>
+          <div class="rev-main">
+            <div class="chg" *ngFor="let c of r.changes">
+              <span class="chg-name">{{ label(c) }}</span>
+              <span class="chg-from">{{ show(c.field, c.from) }}</span>
+              <span aria-hidden="true">→</span><span class="sr">changes to</span>
+              <span class="chg-to">{{ show(c.field, c.to) }}</span>
+              <span class="chg-auto" *ngIf="c.auto" title="Worked out from the other values in this row">Set automatically</span>
+            </div>
+            <span class="rev-msg" *ngIf="r.message">{{ r.message }}</span>
+            <span class="rev-same" *ngIf="r.status === 'unchanged'">Already up to date</span>
+          </div>
+        </li>
+      </ul>
+      <p class="io-note" *ngIf="!visibleRows.length && counts.all">No rows here.</p>
+      <button type="button" class="io-btn" *ngIf="visibleRows.length > shown" (click)="shown = shown + 100">
+        Show more ({{ visibleRows.length - shown | number }} left)
+      </button>
+    </ng-container>
+
+    <!-- ── 4. Finished ── -->
+    <div class="fin" *ngIf="step === 'done'" role="status">
+      <div class="fin-icon" [class.fin-icon--warn]="failedRows.length" aria-hidden="true">{{ failedRows.length ? '!' : '✓' }}</div>
+      <h3>{{ updatedCount | number }} quote{{ updatedCount === 1 ? '' : 's' }} updated</h3>
+      <p>Each change is recorded in the quote's timeline.</p>
+      <div class="fin-fail" *ngIf="failedRows.length">
+        <strong>{{ failedRows.length | number }} row{{ failedRows.length === 1 ? ' was' : 's were' }} not imported</strong>
+        <ul><li *ngFor="let r of failedRows.slice(0, 5)"><b>{{ r.ticketNumber }}</b> {{ r.message }}</li></ul>
+        <button type="button" class="io-link" (click)="downloadProblems(failedRows)">Download the full list</button>
+      </div>
+    </div>
+
+    <div class="io-progress" *ngIf="busy === 'preview' || busy === 'import'" role="progressbar"
+      [attr.aria-valuenow]="progress" aria-valuemin="0" aria-valuemax="100" [attr.aria-label]="busy === 'import' ? 'Importing' : 'Checking file'">
+      <div [style.width.%]="progress"></div>
+    </div>
+  </div>
+
+  <footer class="io-foot">
+    <span class="io-foot-info" *ngIf="step === 'review'">{{ selectedCount | number }} of {{ counts.update | number }} selected</span>
+    <span class="io-foot-info" *ngIf="step !== 'review'"></span>
+    <ng-container [ngSwitch]="step">
+      <button type="button" class="io-btn" *ngSwitchCase="'file'" (click)="close()">Cancel</button>
+      <ng-container *ngSwitchCase="'match'">
+        <button type="button" class="io-btn" (click)="back()" [disabled]="!!busy">Back</button>
+        <button type="button" class="io-btn io-btn--primary" (click)="preview()" [disabled]="!!busy || mapping.ticketNumber < 0 || !hasMappedField">
+          {{ busy ? 'Checking… ' + progress + '%' : 'Preview changes' }}
+        </button>
+      </ng-container>
+      <ng-container *ngSwitchCase="'review'">
+        <button type="button" class="io-btn" (click)="back()" [disabled]="!!busy">Back</button>
+        <button type="button" class="io-btn io-btn--primary" (click)="apply()" [disabled]="!!busy || !selectedCount">
+          {{ busy ? 'Importing… ' + progress + '%' : 'Update ' + selectedCount + (selectedCount === 1 ? ' quote' : ' quotes') }}
+        </button>
+      </ng-container>
+      <ng-container *ngSwitchCase="'done'">
+        <button type="button" class="io-btn" (click)="restart()">Import another file</button>
+        <button type="button" class="io-btn io-btn--primary" (click)="close()">Done</button>
+      </ng-container>
+    </ng-container>
+  </footer>
+</div>

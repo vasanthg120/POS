@@ -1,0 +1,67 @@
+<div class="io-overlay" (click)="closed.emit()"></div>
+<div class="io-dialog" role="dialog" aria-modal="true" aria-labelledby="exp-title" cdkTrapFocus cdkTrapFocusAutoCapture>
+  <header class="io-head">
+    <div>
+      <h2 id="exp-title">Export tracking</h2>
+      <p>Choose a file type and what to include.</p>
+    </div>
+    <button type="button" class="io-close" aria-label="Close" (click)="closed.emit()">&times;</button>
+  </header>
+
+  <div class="io-body">
+    <fieldset class="io-section">
+      <legend>File type</legend>
+      <div class="fmt-grid">
+        <label class="fmt" *ngFor="let f of formats" [class.is-on]="format === f.value">
+          <input type="radio" name="format" [value]="f.value" [(ngModel)]="format" />
+          <span class="fmt-name">{{ f.name }}</span>
+          <span class="fmt-hint">{{ f.hint }}</span>
+        </label>
+      </div>
+    </fieldset>
+
+    <fieldset class="io-section">
+      <legend>Quotes</legend>
+      <label class="io-radio" [class.is-disabled]="!filtered.length">
+        <input type="radio" name="scope" value="filtered" [(ngModel)]="scope" [disabled]="!filtered.length" />
+        <span>Current view<small>{{ isFiltered ? 'Only quotes matching your search and filters' : 'No filters are applied' }}</small></span>
+        <b>{{ filtered.length | number }}</b>
+      </label>
+      <label class="io-radio">
+        <input type="radio" name="scope" value="all" [(ngModel)]="scope" />
+        <span>All quotes<small>Ignores search and filters</small></span>
+        <b>{{ all.length | number }}</b>
+      </label>
+    </fieldset>
+
+    <fieldset class="io-section">
+      <legend>Columns</legend>
+      <button type="button" class="io-link io-legend-action" (click)="toggleAll()">{{ allSelected ? 'Clear all' : 'Select all' }}</button>
+      <div class="col-groups">
+        <div *ngFor="let g of groups">
+          <div class="col-group-name">{{ g.name }}</div>
+          <label class="col-check" *ngFor="let c of g.columns">
+            <input type="checkbox" [checked]="selected.has(c.key)" (change)="toggle(c)" /> {{ c.label }}
+          </label>
+        </div>
+      </div>
+      <p class="io-note" *ngIf="cannotReimport">Keep "Quote No" if you plan to import this file back.</p>
+    </fieldset>
+
+    <label class="io-field">
+      <span>File name</span>
+      <input type="text" [(ngModel)]="fileName" name="fileName" maxlength="100" />
+    </label>
+
+    <p class="io-note" *ngIf="format === 'pdf'">Your print window will open. Choose "Save as PDF" as the printer.</p>
+    <div class="io-alert io-alert--err" role="alert" *ngIf="error">{{ error }}</div>
+  </div>
+
+  <footer class="io-foot">
+    <span class="io-foot-info">{{ records.length | number }} quotes · {{ selected.size }} columns</span>
+    <button type="button" class="io-btn" (click)="closed.emit()">Cancel</button>
+    <button type="button" class="io-btn io-btn--primary" (click)="run()" [disabled]="busy || !records.length || !selected.size">
+      {{ busy ? 'Preparing…' : format === 'pdf' ? 'Open print window' : 'Download' }}
+    </button>
+  </footer>
+</div>
