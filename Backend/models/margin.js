@@ -2,7 +2,8 @@
 const mongoose = require('mongoose');
 
 /* ── Line Item (embedded) ── */
-// Costs: unitCost, decoUnit (print/decoration per unit), setup, ship.
+// Per-unit costs: unitCost, decoUnit (printing / production).
+// One-time costs, charged once for this record: setup, ship.
 // Price: quoteUnit (selling price per unit). All ₹, ex GST, never negative.
 const LineItemSchema = new mongoose.Schema({
   item      : { type: String, default: '', maxlength: 200 },
@@ -34,8 +35,8 @@ const SummarySchema = new mongoose.Schema({
   overallMarginPct: { type: Number, default: 0 },
 
   // Added with the margin engine (services/marginCalc.service.js).
-  // marginPct / lineMarginPct are MARGIN ON COST (profit ÷ cost). The older
-  // totalMarginPct / overallMarginPct above stay profit ÷ revenue.
+  // Margins here are ON COST (profit ÷ cost). The older totalMarginPct /
+  // overallMarginPct above stay profit ÷ revenue.
   // Undefined metrics (e.g. margin with no cost) are stored as null.
   lineCost        : { type: Number, default: 0 },
   lineRevenueGross: { type: Number, default: 0 },
@@ -56,6 +57,16 @@ const SummarySchema = new mongoose.Schema({
   breakEvenTaxable: { type: Number, default: null },
   lossRows        : { type: Number, default: 0 },
   unpricedRows    : { type: Number, default: 0 },
+
+  // Product-level vs order-level split. No defaults: absent on jobs not saved
+  // since these were added, rather than a misleading 0.
+  productCost       : Number,
+  productGrossProfit: Number,
+  productMarginPct  : Number,
+  oneTimeCost       : Number,
+  loadedCostPerUnit : Number,
+  billedFees        : Number,
+  oneTimeCharged    : Number,
 }, { _id: false });
 
 /* ── Main Job Schema ── */
@@ -71,8 +82,9 @@ const MarginJobSchema = new mongoose.Schema({
   tags        : [{ type: String, trim: true }],
   notes       : { type: String, default: '', trim: true },
 
-  // Job config — charges BILLED TO THE CLIENT (revenue). Their costs are
-  // entered on the line items (setup / ship columns).
+  // Job config — charges BILLED TO THE CLIENT (revenue) on jobs saved by an
+  // earlier version. New jobs leave them at 0: what the client pays is the
+  // selling price, and setup / shipping costs are on the line items.
   setupCount  : { type: Number, default: 1, min: 0 },     // number of screens / setups billed
   setupUnit   : { type: Number, default: 0, min: 0 },     // setup fee billed per screen (₹)
   shipping    : { type: Number, default: 0, min: 0 },     // shipping / delivery billed (₹)
@@ -83,7 +95,7 @@ const MarginJobSchema = new mongoose.Schema({
   otherCost     : { type: Number, default: 0, min: 0 },           // design, packaging, courier… (₹)
   paymentFeePct : { type: Number, default: 0, min: 0, max: 20 },  // gateway fee on the collected amount
 
-  // Pricing target used for suggested prices: margin on cost, in %.
+  // Target margin on cost, in % (70 = cost + 70%).
   targetPct     : { type: Number, default: 50, min: 0, max: 1000 },
   priceRounding : { type: Number, enum: [0.01, 1, 5, 10], default: 1 },
 

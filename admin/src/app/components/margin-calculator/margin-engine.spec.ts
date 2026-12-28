@@ -1,62 +1,47 @@
-import { calculate, health, costMarginToSalesShare, salesShareToCostMargin, roundUp } from './margin-engine';
+import { calculate, health, isValidTarget, JobInput, roundUp } from './margin-engine';
+import vectors from '../../../../../Backend/tests/marginVectors.json';
 
-/**
- * Browser engine. Backend/tests/marginCalc.test.js holds the full reference
- * cases for the server copy; both engines must agree.
- * Margin = profit ÷ cost (margin on cost).
- */
+/** The server engine runs the same cases (Backend/tests/marginCalc.test.js). */
+interface Vector {
+  name: string;
+  job: unknown;
+  row?: Record<string, unknown>;
+  summary?: Record<string, unknown>;
+  target?: Record<string, unknown>;
+}
+
+/** Summary fields only the server returns, for older saved jobs. */
+const SERVER_ONLY = ['marginPct', 'overallMarginPct'];
+const at4 = (v: unknown) => (typeof v === 'number' ? Math.round(v * 10000) / 10000 + 0 : v);
+const pick = (actual: object, expected: object) =>
+  Object.fromEntries(Object.keys(expected).map(k => [k, at4((actual as Record<string, unknown>)[k])]));
+
+const nonFinite = (value: unknown): boolean =>
+  typeof value === 'number' ? !Number.isFinite(value)
+    : value !== null && typeof value === 'object' && Object.values(value).some(nonFinite);
+
 describe('margin-engine', () => {
-  it('cost 100, sold at 200 → 100% margin', () => {
-    const { summary, rows } = calculate({ gstRate: 18, rows: [{ qty: 1, unitCost: 100, quoteUnit: 200 }] });
-    expect(summary.marginPct).toBe(1);
-    expect(rows[0].marginPct).toBe(1);
-    expect(summary.netProfit).toBe(100);
-    expect(summary.gstAmount).toBe(36);
-    expect(summary.invoiceTotal).toBe(236);
-    expect(rows[0].costPerUnit).toBe(100);
-    expect(health(summary.marginPct)).toBe('excellent');
+  for (const v of vectors as Vector[]) {
+    it(v.name, () => {
+      const result = calculate(v.job as JobInput);
+      if (v.row) expect(pick(result.rows[0], v.row)).toEqual(v.row);
+      if (v.summary) {
+        const expected = Object.fromEntries(Object.entries(v.summary).filter(([k]) => !SERVER_ONLY.includes(k)));
+        expect(pick(result.summary, expected)).toEqual(expected);
+      }
+      if (v.target) expect(pick(result.target, v.target)).toEqual(v.target);
+      expect(nonFinite(result)).toBe(false);
+    });
+  }
+
+  it('accepts targets from 0% to 1000%', () => {
+    expect([0, 100, 1000].every(isValidTarget)).toBe(true);
+    expect([1001, -1, null, undefined, NaN, Infinity].some(isValidTarget)).toBe(false);
   });
 
-  it('cost 100, sold at 150 → 50% margin', () => {
-    const { summary } = calculate({ rows: [{ qty: 4, unitCost: 100, quoteUnit: 150 }] });
-    expect(summary.marginPct).toBe(0.5);
-    expect(health(summary.marginPct)).toBe('good');
-  });
-
-  it('spreads print, setup and shipping into an all-in unit cost', () => {
-    const { rows } = calculate({ rows: [{ qty: 50, unitCost: 120, decoUnit: 30, setup: 500, ship: 250, quoteUnit: 250 }] });
-    expect(rows[0].totalCost).toBe(8250);
-    expect(rows[0].costPerUnit).toBe(165);
-    expect(rows[0].marginPct as number).toBeCloseTo(4250 / 8250, 4);
-  });
-
-  it('treats billed setup fees and shipping as revenue, not cost', () => {
-    const { summary } = calculate({ gstRate: 0, setupCount: 2, setupUnit: 400, shipping: 300, rows: [{ qty: 10, unitCost: 100, quoteUnit: 180 }] });
-    expect(summary.taxableValue).toBe(2900);
-    expect(summary.netProfit).toBe(1900);
-    expect(summary.marginPct).toBe(1.9);
-  });
-
-  it('reports no price as null (shown as —), not 0% or -100%', () => {
-    const { summary, rows } = calculate({ rows: [{ qty: 5, unitCost: 300 }] });
-    expect(summary.marginPct).toBeNull();
-    expect(rows[0].marginPct).toBeNull();
-    expect(rows[0].state).toBe('no-price');
-    expect(health(summary.marginPct)).toBe('none');
-  });
-
-  it('suggested prices reach the target margin', () => {
-    const job = { gstRate: 18, discountPct: 5, otherCost: 300, paymentFeePct: 2, targetPct: 60,
-      rows: [{ qty: 60, unitCost: 260, decoUnit: 45, setup: 800, quoteUnit: 340 }, { qty: 60, unitCost: 90, quoteUnit: 140 }] };
-    const first = calculate(job);
-    const priced = { ...job, rows: job.rows.map((r, i) => ({ ...r, quoteUnit: first.rows[i].suggestedUnitPrice ?? r.quoteUnit })) };
-    expect(calculate(priced).summary.marginPct as number).toBeGreaterThanOrEqual(0.6 - 1e-4);
-  });
-
-  it('converts margin on cost ↔ profit share of revenue and rounds prices up', () => {
-    expect(costMarginToSalesShare(1)).toBe(0.5);
-    expect(salesShareToCostMargin(0.5)).toBe(1);
+  it('rounds prices up and grades margins', () => {
     expect(roundUp(151.01, 1)).toBe(152);
     expect(roundUp(101, 5)).toBe(105);
+    expect([-0.1, 0.1, 0.25, 0.7, 1, null].map(health)).toEqual(['loss', 'poor', 'fair', 'good', 'excellent', 'none']);
   });
 });

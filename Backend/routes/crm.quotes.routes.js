@@ -30,6 +30,9 @@ router.get ('/sync-status',        readGate, ctrl.getSyncStatus);
 // Tracking page action — requires tracking:edit.
 router.post('/sync-razorpay',      requirePermission('tracking', 'edit'), ctrl.syncAllRazorpay);
 
+// ── Bulk tracking update from an imported file (preview + apply) ──────────
+router.post('/import-tracking',    requirePermission('tracking', 'edit'), ctrl.importTracking);
+
 // ── Single quote ──────────────────────────────────────────────────────────
 router.get ('/:quoteId',           readGate, ctrl.getQuoteById);
 

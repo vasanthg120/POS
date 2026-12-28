@@ -12,7 +12,9 @@
  */
 
 const MarginJob = require('../models/margin');
-const { calculate, num, MAX_ROWS, ROUNDING_STEPS } = require('../services/marginCalc.service');
+const {
+  calculate, num, MAX_ROWS, ROUNDING_STEPS, DEFAULT_TARGET_PCT, MAX_TARGET_PCT,
+} = require('../services/marginCalc.service');
 const { escapeRegex } = require('../utils/validation');
 
 const STATUSES = ['draft', 'finalised', 'archived'];
@@ -55,7 +57,7 @@ const cleanJobInput = (body = {}, { full = false } = {}) => {
   if (has('discountPct')) f.discountPct = clampPct(body.discountPct, 100);
   if (has('otherCost')) f.otherCost = num(body.otherCost);
   if (has('paymentFeePct')) f.paymentFeePct = clampPct(body.paymentFeePct, 20);
-  if (has('targetPct')) f.targetPct = body.targetPct === undefined ? 50 : clampPct(body.targetPct, 1000);
+  if (has('targetPct')) f.targetPct = body.targetPct === undefined ? DEFAULT_TARGET_PCT : clampPct(body.targetPct, MAX_TARGET_PCT);
   if (has('priceRounding')) {
     const r = Number(body.priceRounding);
     f.priceRounding = ROUNDING_STEPS.includes(r) ? r : 1;
@@ -89,7 +91,6 @@ const engineInput = (job) => ({
   setupCount: job.setupCount, setupUnit: job.setupUnit, shipping: job.shipping,
   gstRate: job.gstRate, discountPct: job.discountPct, otherCost: job.otherCost,
   paymentFeePct: job.paymentFeePct, targetPct: job.targetPct,
-  priceRounding: job.priceRounding,
 });
 
 /* ─────────────────────────────────────────────
@@ -223,13 +224,15 @@ exports.duplicateJob = asyncHandler(async (req, res) => {
 /* ─────────────────────────────────────────────
    GET /tenant/margin-jobs/stats/summary
    Active (non-archived) jobs. Revenue = taxable value (ex GST, including
-   billed setup/shipping); margin is margin on cost across all of them:
-   Σ profit ÷ Σ cost.
+   billed setup/shipping); avgMarginPct is the margin on product cost
+   across all of them, without setup and shipping. It uses totals every saved
+   job has, so older jobs count correctly without being re-saved.
    (It used to average the jobs' percentages — a ₹100 job counted as much as a
    ₹1,00,000 one — over line revenue only, archived jobs included.)
 ───────────────────────────────────────────── */
 exports.getStats = asyncHandler(async (req, res) => {
   const { tenantId } = ctx(req);
+  const val = (field) => ({ $ifNull: [`$summary.${field}`, 0] });
   const [stats] = await MarginJob.aggregate([
     { $match: { tenantId, deletedAt: null } },
     { $group: {
@@ -238,6 +241,8 @@ exports.getStats = asyncHandler(async (req, res) => {
       totalJobs     : { $sum: { $cond: [{ $ne: ['$status', 'archived'] }, 1, 0] } },
       totalRevenue  : { $sum: { $cond: [{ $ne: ['$status', 'archived'] }, '$summary.grandTotal', 0] } },
       totalProfit   : { $sum: { $cond: [{ $ne: ['$status', 'archived'] }, '$summary.profitSubtotal', 0] } },
+      productCost   : { $sum: { $cond: [{ $ne: ['$status', 'archived'] }, { $add: [val('totalCog'), val('totalDecoCost')] }, 0] } },
+      productProfit : { $sum: { $cond: [{ $ne: ['$status', 'archived'] }, { $add: [val('totalMargin'), val('totalSetup'), val('totalShip')] }, 0] } },
       draftCount    : { $sum: { $cond: [{ $eq: ['$status', 'draft'] }, 1, 0] } },
       finalisedCount: { $sum: { $cond: [{ $eq: ['$status', 'finalised'] }, 1, 0] } },
       archivedCount : { $sum: { $cond: [{ $eq: ['$status', 'archived'] }, 1, 0] } },
@@ -252,9 +257,8 @@ exports.getStats = asyncHandler(async (req, res) => {
       totalJobs: s.totalJobs,
       totalRevenue: round2(s.totalRevenue),
       totalProfit: round2(s.totalProfit),
-      // Margin on cost across the jobs: Σ profit ÷ Σ cost (cost = revenue − profit).
-      avgMarginPct: s.totalRevenue - s.totalProfit > 0
-        ? Math.round((s.totalProfit / (s.totalRevenue - s.totalProfit)) * 10000) / 10000 : 0,
+      avgMarginPct: s.totalRevenue > 0 && s.productCost > 0
+        ? Math.round((s.productProfit / s.productCost) * 10000) / 10000 : 0,
       draftCount: s.draftCount,
       finalisedCount: s.finalisedCount,
       archivedCount: s.archivedCount,

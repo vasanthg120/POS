@@ -100,7 +100,7 @@ describe('saving recalculates on the server', () => {
     });
     expect(r.status).toBe(201);
     expect(r.body.data.summary).toMatchObject({
-      grandTotal: 200, profitSubtotal: 100, marginPct: 1, invoiceTotal: 236,
+      grandTotal: 200, profitSubtotal: 100, productMarginPct: 1, invoiceTotal: 236,
     });
   });
 
@@ -117,9 +117,39 @@ describe('saving recalculates on the server', () => {
     expect(r.status).toBe(200);
     expect(r.body.data.rows[1]).toMatchObject({ qty: 0, unitCost: 0, quoteUnit: 50 });
     expect(r.body.data).toMatchObject({ discountPct: 10, otherCost: 20, paymentFeePct: 2, targetPct: 80, priceRounding: 5 });
-    // taxable 400 − 10% = 360; invoice 424.80; fee 8.496; all-in 200 + 20 + 8.50
-    expect(r.body.data.summary).toMatchObject({ taxableValue: 360, discountAmount: 40, paymentFee: 8.5 });
-    expect(r.body.data.summary.netProfit).toBeCloseTo(131.5, 1);
+    // (400 − 10% + 20 other + 2% of 64.80 GST) ÷ (1 − 2%) = 389.08, of which 9.08 is the fee
+    expect(r.body.data.summary).toMatchObject({ taxableValue: 389.08, discountAmount: 40, paymentFee: 9.08 });
+    expect(r.body.data.summary.netProfit).toBeCloseTo(160, 2);
+  });
+
+  test('setup and shipping are charged once and leave the profit alone', async () => {
+    const r = await call('POST', API, {
+      token: tokenFor(acct.tenantA),
+      body: simpleJob({ rows: [{ item: 'Tee', qty: 10, unitCost: 100, decoUnit: 20, setup: 500, ship: 200, quoteUnit: 200 }] }),
+    });
+    expect(r.body.data.summary).toMatchObject({
+      allInCost: 1900, loadedCostPerUnit: 190, productGrossProfit: 800, productMarginPct: 0.6667, netProfit: 800, taxableValue: 2700,
+    });
+  });
+
+  test('older stored jobs still open, save and duplicate', async () => {
+    const token = tokenFor(acct.tenantA);
+    const { body: { data: { tenantId } } } = await call('POST', API, { token, body: simpleJob({ jobName: 'Any' }) });
+
+    // A job stored before the product/order split existed.
+    const { insertedId } = await MarginJob.collection.insertOne({
+      tenantId, createdBy: 'x', jobName: 'Stored earlier', status: 'draft', deletedAt: null,
+      setupCount: 1, setupUnit: 0, shipping: 0, gstRate: 18, targetPct: 50,
+      rows: [{ item: 'Tee', qty: 10, unitCost: 100, setup: 100, quoteUnit: 200 }],
+      summary: { grandTotal: 2000, profitSubtotal: 900 },
+    });
+    expect((await call('GET', `${API}/${insertedId}`, { token })).body.data.targetPct).toBe(50);
+    const saved = await call('PUT', `${API}/${insertedId}`, { token, body: { notes: 'touched' } });
+    expect(saved.status).toBe(200);
+    expect(saved.body.data.summary).toMatchObject({ grandTotal: 2100, profitSubtotal: 1000, productMarginPct: 1 });
+    const copy = await call('POST', `${API}/${insertedId}/duplicate`, { token });
+    expect(copy.status).toBe(201);
+    expect(copy.body.data.summary).toMatchObject({ grandTotal: 2100, profitSubtotal: 1000 });
   });
 
   test('validation: too many rows, a bad status, and an unknown id', async () => {
@@ -150,16 +180,17 @@ describe('listing, search and stats', () => {
     expect(regexSafe.status).toBe(200);
   });
 
-  test('stats: margin on cost across active jobs only (weighted, not an average of %)', async () => {
+  test('stats: margin without setup and shipping across active jobs only (weighted, not an average of %)', async () => {
     const token = tokenFor(acct.tenantB);
-    // Small job: 100 → 200 (100%); big job: 9000 → 10000 (11.1%). Σ profit ÷ Σ cost = 1100 / 9100.
-    await call('POST', API, { token, body: simpleJob({ jobName: 'Small' }) });
+    // Small job: 100 → 200 (100%); big job: 9000 → 10000 (11.1%). Σ profit ÷ Σ cost = 1100 / 9100;
+    // the small job's 50 of setup and shipping is revenue and cost, not profit.
+    await call('POST', API, { token, body: simpleJob({ jobName: 'Small', rows: [{ qty: 1, unitCost: 100, setup: 30, ship: 20, quoteUnit: 200 }] }) });
     await call('POST', API, { token, body: simpleJob({ jobName: 'Big', rows: [{ qty: 100, unitCost: 90, quoteUnit: 100 }] }) });
     const { body: { data: arch } } = await call('POST', API, { token, body: simpleJob({ jobName: 'Archived huge', rows: [{ qty: 1, unitCost: 1, quoteUnit: 100000 }] }) });
     await call('PATCH', `${API}/${arch._id}/status`, { token, body: { status: 'archived' } });
 
     const r = await call('GET', `${API}/stats/summary`, { token });
-    expect(r.body.data).toMatchObject({ totalJobs: 2, totalRevenue: 10200, totalProfit: 1100, archivedCount: 1 });
+    expect(r.body.data).toMatchObject({ totalJobs: 2, totalRevenue: 10250, totalProfit: 1100, archivedCount: 1 });
     expect(r.body.data.avgMarginPct).toBeCloseTo(1100 / 9100, 4);   // not (1 + 0.111) / 2
   });
 });

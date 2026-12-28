@@ -1,5 +1,5 @@
 import { Component, OnInit, OnDestroy } from "@angular/core";
-import { CommonModule, NgFor, NgIf } from "@angular/common";
+import { CommonModule } from "@angular/common";
 import { FormsModule } from "@angular/forms";
 import { Subject, debounceTime, takeUntil } from "rxjs";
 import {
@@ -10,8 +10,8 @@ import {
 } from "../services/margin";
 import { Auth } from "../services/auth";
 import {
-  calculate, health as marginHealth,
-  CalcResult, Health, RowResult, HEALTH_MARGIN_BANDS, ROUNDING_STEPS,
+  calculate, health as marginHealth, isValidTarget, roundUp,
+  CalcResult, Health, JobInput, RowResult, DEFAULT_TARGET_PCT, ROUNDING_STEPS,
 } from "./margin-engine";
 
 /* ── interfaces ── */
@@ -28,6 +28,26 @@ interface LineItem {
 
 type JobFilter = "active" | "draft" | "finalised" | "archived";
 
+/** Plain-language explanations shown by the (i) buttons. */
+const TIPS = {
+  productCost: "Cost per unit + printing cost per unit. Setup and shipping are not included.",
+  setup: "Entered once for this order. The client is charged this amount, so it does not reduce your profit.",
+  shipping: "Entered once for this order. The client is charged this amount, so it does not reduce your profit.",
+  sellPrice: "What the client pays per unit, before GST.",
+  targetMargin: "How much profit to add on top of cost. Cost ₹100 with a 70% margin sells at ₹170.",
+  targetPrice: "Product cost per unit + target margin. Setup and shipping are not included.",
+  totalCost: "Product cost × quantity, plus setup and shipping once. Includes other job costs and the payment fee if you entered any.",
+  rowTotalCost: "Product cost per unit × quantity, plus this product’s setup and shipping once.",
+  loadedCost: "Total order cost ÷ quantity. Setup and shipping are shared across the units, so this falls as quantity rises.",
+  revenue: "Selling price × quantity after any discount, plus setup, shipping, other job costs and payment fee charged to the client. Before GST.",
+  productProfit: "(Selling price − product cost per unit) × quantity. Does not include setup or shipping.",
+  productMargin: "(Selling price − product cost per unit) ÷ product cost per unit. Stays the same at any quantity.",
+  orderProfit: "Total revenue − total order cost. Setup, shipping, other job costs and the payment fee are charged to the client, so they do not reduce it.",
+  paymentFee: "Gateway fee on the whole invoice, including GST. Razorpay is about 2%. It is added to the client’s invoice, so it does not reduce your profit.",
+  otherCost: "Design, packaging, commission or any other cost of the whole job. It is added to the client’s invoice, so it does not reduce your profit.",
+} as const;
+type TipKey = keyof typeof TIPS;
+
 /**
  * Margin calculator.
  *
@@ -35,24 +55,29 @@ type JobFilter = "active" | "draft" | "finalised" | "archived";
  * recomputes every saved job). This component holds the inputs, renders the
  * results, and handles saving/loading jobs.
  *
- * Margin is MARGIN ON COST: profit ÷ cost. Cost ₹100 sold at ₹200 = 100%.
+ * Margins are ON COST: cost ₹100 sold at ₹170 = 70%. Product
+ * margin leaves out setup and shipping; they are charged to the client at cost. The form
+ * edits the selected product; the results table is read-only, so each cost has
+ * exactly one place to be entered.
  */
 @Component({
   selector: "app-margin-calculator",
   standalone: true,
-  imports: [CommonModule, FormsModule, NgFor, NgIf],
+  imports: [CommonModule, FormsModule],
   templateUrl: "./margin-calculator.html",
   styleUrls: ["./margin-calculator.css"],
 })
 export class MarginCalculator implements OnInit, OnDestroy {
   /* ── state ── */
   rows: LineItem[] = [];
+  /** The product the form is editing. */
+  selectedId = "";
   result: CalcResult = calculate({ rows: [] });
   idCounter = 0;
 
   /* ── job fields ── */
   jobName = "";
-  // Billed to the client (revenue)
+  // Billed to the client (revenue): only on jobs saved by an earlier version
   setupCount: number | null = 1;
   setupUnit: number | null = 0;
   shipping: number | null = 0;
@@ -62,14 +87,18 @@ export class MarginCalculator implements OnInit, OnDestroy {
   paymentFeePct: number | null = 0;
   // Tax
   gstRate: number | null = 18;
-  readonly gstPresets = [0, 5, 12, 18, 28];
-  // Pricing target: margin on cost, in %
-  targetPct: number | null = 50;
+  readonly gstPresets = [5, 12, 18, 28];
+  // Target margin on cost, in %
+  targetPct: number | null = DEFAULT_TARGET_PCT;
   priceRounding = 1;
   readonly roundingSteps = ROUNDING_STEPS;
 
   /* ── display ── */
   showHelp = false;
+  showAdjustments = false;
+  /** The loaded job bills setup / shipping separately (earlier version). */
+  hasBilledCharges = false;
+  tip: { text: string; left: number; top: number } | null = null;
 
   /* ── DB integration ── */
   currentJobId: string | null = null;
@@ -125,32 +154,54 @@ export class MarginCalculator implements OnInit, OnDestroy {
      ROW MANAGEMENT
      ═════════════════════════════════════════ */
   addRow(): void {
-    this.rows.push({
-      id: `r${++this.idCounter}`,
-      item: "", qty: null, unitCost: null,
-      decoUnit: null, setup: null, ship: null, quoteUnit: null,
+    this.insertRow(this.rows.length, {
+      item: "", qty: null, unitCost: null, decoUnit: null, setup: null, ship: null, quoteUnit: null,
     });
+  }
+
+  private insertRow(index: number, values: Omit<LineItem, "id">): void {
+    const row: LineItem = { ...values, id: `r${++this.idCounter}` };
+    this.rows.splice(index, 0, row);
+    this.selectedId = row.id;
     this.recalc();
   }
 
+  /** Copies the product but not its one-time costs, so they aren't counted twice. */
   duplicateRow(index: number): void {
-    const src = this.rows[index];
-    this.rows.splice(index + 1, 0, { ...src, id: `r${++this.idCounter}`, item: src.item ? `${src.item} (copy)` : "" });
-    this.recalc();
+    const { id, ...src } = this.rows[index];
+    const hadOneTime = !!(src.setup || src.ship);
+    this.insertRow(index + 1, { ...src, item: src.item ? `${src.item} (copy)`.slice(0, 200) : "", setup: null, ship: null });
+    if (hadOneTime) this.showToast("Product copied without setup and shipping costs");
   }
 
   deleteRow(id: string): void {
+    const index = this.rows.findIndex((r) => r.id === id);
     this.rows = this.rows.filter((r) => r.id !== id);
+    if (!this.rows.length) { this.addRow(); return; }
+    if (this.selectedId === id) this.selectedId = this.rows[Math.min(index, this.rows.length - 1)].id;
     this.recalc();
   }
 
   clearRows(): void {
-    if (this.rows.some(r => r.item || r.qty || r.unitCost || r.quoteUnit)
-      && !confirm("Remove all line items from this job?")) return;
+    if (this.rows.some(r => r.item || r.qty || r.unitCost || r.quoteUnit || r.setup || r.ship)
+      && !confirm("Remove all products from this job?")) return;
     this.rows = [];
-    this.recalc();
-    this.showToast("All rows cleared");
+    this.addRow();
+    this.showToast("All products cleared");
   }
+
+  select(id: string): void { this.selectedId = id; }
+
+  /** Selects a product from the table and brings its form into view. */
+  editRow(id: string, form: HTMLElement): void {
+    this.select(id);
+    form.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  get selectedIndex(): number { return Math.max(this.rows.findIndex(r => r.id === this.selectedId), 0); }
+  get selected(): LineItem { return this.rows[this.selectedIndex]; }
+  get selectedResult(): RowResult { return this.result.rows[this.selectedIndex]; }
+  rowName(i: number): string { return this.rows[i]?.item.trim() || `Product ${i + 1}`; }
 
   trackById(_: number, row: LineItem): string { return row.id; }
 
@@ -164,78 +215,109 @@ export class MarginCalculator implements OnInit, OnDestroy {
     this.autosave$.next();
   }
 
-  private engineInput() {
+  private engineInput(): JobInput {
     return {
       rows: this.rows,
       setupCount: this.setupCount, setupUnit: this.setupUnit, shipping: this.shipping,
       gstRate: this.gstRate, discountPct: this.discountPct, otherCost: this.otherCost,
       paymentFeePct: this.paymentFeePct, targetPct: this.targetPct,
-      priceRounding: this.priceRounding,
     };
   }
 
   get summary() { return this.result.summary; }
   get target() { return this.result.target; }
-  calcRow(i: number): RowResult | undefined { return this.result.rows[i]; }
+  calcRow(i: number): RowResult { return this.result.rows[i]; }
+
+  /** Anything beyond the products changes the job totals. */
+  get hasAdjustments(): boolean {
+    const s = this.summary;
+    return !!(s.otherCost || s.paymentFee || s.billedFees);
+  }
 
   setGst(rate: number): void { this.gstRate = rate; this.recalc(); }
 
-  /* ── Target pricing ── */
-  get canApplySuggestions(): boolean {
-    return this.result.rows.some((r, i) => r.suggestedUnitPrice !== null && r.suggestedUnitPrice !== this.rows[i]?.quoteUnit);
+  /** GST is compulsory: a job can't be saved without a rate. */
+  get gstError(): string {
+    const g = this.gstRate;
+    return g !== null && g > 0 && g <= 100 ? "" : "GST is required. Choose or enter a rate.";
   }
 
-  applySuggestedPrice(i: number): void {
-    const p = this.result.rows[i]?.suggestedUnitPrice;
-    if (p === null || p === undefined) return;
-    this.rows[i].quoteUnit = p;
+  /* ── Target pricing ── */
+  get targetError(): string {
+    if (isValidTarget(this.targetPct)) return "";
+    return this.targetPct === null ? "Enter a target margin" : "Enter a target from 0% to 1000%";
+  }
+
+  /** A target price as it would be applied: rounded up to the chosen step. */
+  applied(price: number | null): number | null {
+    return price === null ? null : roundUp(price, this.priceRounding);
+  }
+
+  usePrice(price: number | null): void {
+    const p = this.applied(price);
+    if (p === null) return;
+    this.selected.quoteUnit = p;
     this.recalc();
   }
 
-  applySuggestedPrices(): void {
+  /** Sets every product to its target price. */
+  applyTargetToAll(): void {
     let changed = 0;
     this.result.rows.forEach((r, i) => {
-      if (r.suggestedUnitPrice !== null && this.rows[i]) { this.rows[i].quoteUnit = r.suggestedUnitPrice; changed++; }
+      const p = this.applied(r.targetPrice);
+      if (p !== null) { this.rows[i].quoteUnit = p; changed++; }
     });
     this.recalc();
-    this.showToast(changed
-      ? `Prices set for a ${this.fmtPct(this.target.marginPct, 0)} margin`
-      : "Nothing to price — add quantities and costs first");
+    this.showToast(changed ? "Target prices applied" : "Add costs first");
   }
+
+  /** Shown under a number field; the engine counts a negative as 0. */
+  isNegative(v: number | null): boolean { return v !== null && v < 0; }
 
   /* ════════════════════════════════════════
      DISPLAY HELPERS
      ═════════════════════════════════════════ */
-  /** Health of a margin on cost (bands in margin-engine.ts). */
-  health(marginPct: number | null | undefined): Health { return marginHealth(marginPct ?? null); }
+  health(marginPct: number | null | undefined): Health { return marginHealth(marginPct); }
 
   healthLabel(marginPct: number | null | undefined): string {
     return {
-      loss: "Loss", poor: "Poor", fair: "Fair", good: "Good", excellent: "Excellent", none: "No price set",
+      loss: "Loss", poor: "Low", fair: "Fair", good: "Good", excellent: "Excellent", none: "Add a selling price",
     }[this.health(marginPct)];
   }
 
-  /** The health bands, for the legend under the gauge. */
-  get bandLabels(): { cls: string; text: string }[] {
-    const [a, b, c] = HEALTH_MARGIN_BANDS;
-    const show = (m: number) => this.fmtPct(m, 0);
-    return [
-      { cls: "band--poor", text: `Poor <${show(a)}` },
-      { cls: "band--fair", text: `Fair ${show(a)}–${show(b)}` },
-      { cls: "band--ok", text: `Good ${show(b)}–${show(c)}` },
-      { cls: "band--great", text: `Excellent ≥${show(c)}` },
-    ];
+  /** Colour of a profit figure; neutral until there is a price to judge. */
+  tone(value: number, revenue: number): "pos" | "neg" | "flat" {
+    if (!revenue || !value) return "flat";
+    return value > 0 ? "pos" : "neg";
   }
 
   rowStateHint(i: number): string {
-    const r = this.result.rows[i];
-    if (!r) return "";
-    switch (r.state) {
-      case "loss": return "Selling below cost";
-      case "no-price": return "Set a selling price";
-      case "no-qty": return "Set a quantity";
+    switch (this.result.rows[i]?.state) {
+      case "below-cost": return "Price is below the product cost";
+      case "loss": return "Price doesn’t cover setup and shipping at this quantity";
+      case "no-price": return "Add a selling price";
+      case "no-qty": return "Add a quantity";
       default: return "";
     }
+  }
+
+  isLoss(i: number): boolean {
+    const state = this.result.rows[i]?.state;
+    return state === "loss" || state === "below-cost";
+  }
+
+  showTip(event: Event, key: TipKey): void {
+    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    const width = 260;
+    const left = Math.min(Math.max(box.left + box.width / 2 - width / 2, 8), Math.max(window.innerWidth - width - 8, 8));
+    this.tip = { text: TIPS[key], left, top: box.bottom + 8 };
+  }
+
+  hideTip(): void { this.tip = null; }
+  tipText(key: TipKey): string { return TIPS[key]; }
+
+  fmtQty(n: number): string {
+    return new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 }).format(n);
   }
 
   fmt(n: number | null | undefined): string {
@@ -254,13 +336,6 @@ export class MarginCalculator implements OnInit, OnDestroy {
     return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n || 0);
   }
 
-  /** Gauge fill: the bar is full at the "excellent" band (100% margin). */
-  gaugeWidth(marginPct: number | null): string {
-    if (marginPct === null || !isFinite(marginPct)) return "0%";
-    const full = HEALTH_MARGIN_BANDS[2];
-    return `${Math.min(Math.max(marginPct / full * 100, 0), 100).toFixed(1)}%`;
-  }
-
   statusBadgeClass(status: string): string {
     return ({ draft: "badge--draft", finalised: "badge--finalised", archived: "badge--archived" } as Record<string, string>)[status] || "";
   }
@@ -270,14 +345,14 @@ export class MarginCalculator implements OnInit, OnDestroy {
   }
 
   /**
-   * A saved job's margin on cost, from its stored totals — works the same for
-   * jobs saved before margin-on-cost existed: profit ÷ (revenue − profit).
+   * A saved job's product margin, without setup and shipping, from stored
+   * totals every job has whichever version saved it.
    */
   jobMargin(job: MarginJobRecord): number | null {
-    const revenue = Number(job.summary?.["grandTotal"] ?? 0);
-    const profit = Number(job.summary?.["profitSubtotal"] ?? 0);
-    const cost = revenue - profit;
-    return revenue > 0 && cost > 0 ? profit / cost : null;
+    const v = (key: string) => Number(job.summary?.[key] ?? 0);
+    const cost = v("totalCog") + v("totalDecoCost");
+    const profit = v("totalMargin") + v("totalSetup") + v("totalShip");
+    return v("totalQuote") > 0 && cost > 0 ? profit / cost : null;
   }
 
   get jobDisplay(): string { return this.jobName.trim() || "Untitled job"; }
@@ -304,7 +379,8 @@ export class MarginCalculator implements OnInit, OnDestroy {
       discountPct: n(this.discountPct),
       otherCost: n(this.otherCost),
       paymentFeePct: n(this.paymentFeePct),
-      targetPct: n(this.targetPct),
+      // An unfinished or invalid target is left out; the server keeps the last good one.
+      ...(isValidTarget(this.targetPct) ? { targetPct: this.targetPct as number } : {}),
       priceRounding: this.priceRounding,
       rows: this.rows.map(({ id, ...r }) => ({
         item: r.item ?? "", qty: n(r.qty), unitCost: n(r.unitCost), decoUnit: n(r.decoUnit),
@@ -315,6 +391,7 @@ export class MarginCalculator implements OnInit, OnDestroy {
 
   saveJob(): void {
     if (this.isSaving) return;
+    if (this.gstError) { this.showToast(this.gstError); return; }
     this.isSaving = true;
     const isNew = !this.currentJobId;
     const req$ = isNew
@@ -338,7 +415,7 @@ export class MarginCalculator implements OnInit, OnDestroy {
   }
 
   private autosaveJob(): void {
-    if (!this.currentJobId || !this.canSave || this.isSaving) return;
+    if (!this.currentJobId || !this.canSave || this.isSaving || this.gstError) return;
     this.jobSvc.updateJob(this.currentJobId, this.buildPayload()).subscribe({
       next: () => { this.isSaved = true; },
       error: () => { this.isSaved = false; },
@@ -357,7 +434,7 @@ export class MarginCalculator implements OnInit, OnDestroy {
     this.discountPct = d.discountPct ?? 0;
     this.otherCost = d.otherCost ?? 0;
     this.paymentFeePct = d.paymentFeePct ?? 0;
-    this.targetPct = d.targetPct ?? 50;
+    this.targetPct = d.targetPct ?? DEFAULT_TARGET_PCT;
     this.priceRounding = d.priceRounding ?? 1;
     this.idCounter = 0;
     this.rows = (d.rows || []).map((r) => ({
@@ -365,7 +442,11 @@ export class MarginCalculator implements OnInit, OnDestroy {
       item: r.item ?? "", qty: r.qty ?? null, unitCost: r.unitCost ?? null, decoUnit: r.decoUnit ?? null,
       setup: r.setup ?? null, ship: r.ship ?? null, quoteUnit: r.quoteUnit ?? null,
     }));
+    if (!this.rows.length) this.addRow();
+    this.selectedId = this.rows[0].id;
     this.recalc();
+    this.hasBilledCharges = this.summary.billedFees > 0;
+    this.showAdjustments = this.hasAdjustments || this.summary.discountAmount > 0;
     this.suppressAutosave = false;
     this.isSaved = true;
   }
@@ -461,7 +542,7 @@ export class MarginCalculator implements OnInit, OnDestroy {
     });
   }
 
-  /** Margin on cost across the active saved jobs. */
+  /** Product margin across the active saved jobs, without setup and shipping. */
   get statsPct(): number | null {
     const s = this.jobStats;
     return s && s.totalRevenue ? s.avgMarginPct : null;
@@ -483,8 +564,10 @@ export class MarginCalculator implements OnInit, OnDestroy {
     this.otherCost = 0;
     this.paymentFeePct = 0;
     this.gstRate = 18;
-    this.targetPct = 50;
+    this.targetPct = DEFAULT_TARGET_PCT;
     this.priceRounding = 1;
+    this.hasBilledCharges = false;
+    this.showAdjustments = false;
     this.addRow();
   }
 
@@ -510,37 +593,43 @@ export class MarginCalculator implements OnInit, OnDestroy {
     const s = this.summary;
 
     const headers = [
-      "Product", "Qty", "Cost/Unit", "Item Cost", "Print/Unit", "Print Total", "Setup Cost", "Shipping Cost",
-      "Total Cost", "All-in Cost/Unit", "Sell Price/Unit", "Revenue", "Profit/Unit", "Profit", "Margin % (on cost)",
-      "Target Price/Unit",
+      "Product / Service", "Qty", "Unit Cost", "Print / Unit", "Product Cost / Unit", "Setup Cost", "Shipping Cost",
+      "Total Order Cost", "Fully Loaded Cost / Unit", "Sell Price / Unit", "Revenue", "Product Gross Profit",
+      "Product Gross Margin", "Order Profit", "Target Price",
     ];
     const lines = this.rows.map((r, i) => {
       const c = this.result.rows[i];
       return [
-        q(r.item), c.qty, m(r.unitCost ?? 0), m(c.cog), m(r.decoUnit ?? 0), m(c.decoCost), m(r.setup ?? 0), m(r.ship ?? 0),
-        m(c.totalCost), m(c.costPerUnit), m(r.quoteUnit ?? 0), m(c.revenue), m(c.profitPerUnit), m(c.profit),
-        p(c.marginPct), m(c.suggestedUnitPrice),
+        q(r.item), c.qty, m(r.unitCost ?? 0), m(r.decoUnit ?? 0), m(c.productCostPerUnit), m(c.setup), m(c.ship),
+        m(c.totalCost), m(c.costPerUnit), m(r.quoteUnit ?? 0), m(c.revenue), m(c.productProfit),
+        p(c.productMarginPct), m(c.profit), m(c.targetPrice),
       ].join(",");
     });
 
     const name = this.jobName.trim() || "Untitled job";
+    const line = (label: string, value: string) => [q(label), value].join(",");
     const summary = [
       "",
-      [q("Client / Job"), q(name)].join(","),
-      [q("Line items (after discount)"), m(s.lineRevenue)].join(","),
-      [q(`Discount (${this.discountPct ?? 0}%)`), m(-s.discountAmount)].join(","),
-      [q(`Setup fees billed (${this.setupCount ?? 0} × ${m(this.setupUnit ?? 0)})`), m(s.setupFees)].join(","),
-      [q("Shipping billed"), m(s.shippingFee)].join(","),
-      [q("Taxable value (ex GST)"), m(s.taxableValue)].join(","),
-      [q(`GST (${this.gstRate ?? 0}%)`), m(s.gstAmount)].join(","),
-      [q("Invoice total (incl. GST)"), m(s.invoiceTotal)].join(","),
-      [q("Line item costs"), m(s.lineCost)].join(","),
-      [q("Other job costs"), m(s.otherCost)].join(","),
-      [q(`Payment fee (${this.paymentFeePct ?? 0}%)`), m(s.paymentFee)].join(","),
-      [q("All-in cost"), m(s.allInCost)].join(","),
-      [q("Net profit"), m(s.netProfit)].join(","),
-      [q("Margin % (profit ÷ cost)"), p(s.marginPct)].join(","),
-      [q("Break-even taxable value"), m(s.breakEvenTaxable)].join(","),
+      line("Client / Job", q(name)),
+      line(`Discount (${this.discountPct ?? 0}%)`, m(-s.discountAmount)),
+      ...(s.billedFees ? [line("Setup and shipping billed to client", m(s.billedFees))] : []),
+      ...(s.oneTimeCharged ? [line("Setup and shipping charged to client", m(s.oneTimeCharged))] : []),
+      ...(s.otherCost ? [line("Other job costs charged to client", m(s.otherCost))] : []),
+      ...(s.paymentFee ? [line("Payment fee charged to client", m(s.paymentFee))] : []),
+      line("Total revenue (ex GST)", m(s.taxableValue)),
+      line(`GST on products (${this.gstRate ?? 0}%)`, m(s.gstAmount)),
+      line("Invoice total (incl. GST)", m(s.invoiceTotal)),
+      line("Total product cost", m(s.productCost)),
+      line("Setup cost", m(s.totalSetup)),
+      line("Shipping cost", m(s.totalShip)),
+      line("Other job costs", m(s.otherCost)),
+      line(`Payment fee (${this.paymentFeePct ?? 0}%)`, m(s.paymentFee)),
+      line("Total order cost", m(s.allInCost)),
+      line("Fully loaded cost per unit", m(s.loadedCostPerUnit)),
+      line("Product gross profit", m(s.productGrossProfit)),
+      line("Product gross margin", p(s.productMarginPct)),
+      line("Overall order profit", m(s.netProfit)),
+      line("Target margin", p(this.target.marginPct)),
     ];
 
     // BOM so Excel opens ₹ and other UTF-8 text correctly.

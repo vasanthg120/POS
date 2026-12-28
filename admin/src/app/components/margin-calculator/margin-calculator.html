@@ -16,7 +16,7 @@
     </div>
 
     <div class="topbar-actions">
-      <div class="stats-pill" *ngIf="jobStats" title="Active (non-archived) saved jobs. Revenue is ex GST; margin is total profit ÷ total cost.">
+      <div class="stats-pill" *ngIf="jobStats" title="Active (non-archived) saved jobs. Revenue is ex GST; margin is on product cost, without setup and shipping.">
         <span class="stats-item">
           <span class="stats-num">{{ jobStats.totalJobs }}</span>
           <span class="stats-lbl">Jobs</span>
@@ -62,359 +62,376 @@
   <!-- ── HOW IT WORKS ── -->
   <section class="help-panel" *ngIf="showHelp">
     <div class="help-col">
-      <h4>How margin is calculated</h4>
-      <p><b>Margin % = profit ÷ cost.</b></p>
-      <ul>
-        <li>Cost ₹100, sold at ₹200 → profit ₹100 → <b>100% margin</b>.</li>
-        <li>Cost ₹100, sold at ₹150 → profit ₹50 → <b>50% margin</b>.</li>
-        <li>Selling below cost gives a negative margin (a loss).</li>
-      </ul>
+      <h4>Product margin</h4>
+      <p>What one unit earns on its own: selling price minus product and printing cost.</p>
+      <p>Cost ₹120, sold at ₹204 → profit ₹84 → <b>70% margin</b> on cost, at any quantity.</p>
     </div>
     <div class="help-col">
-      <h4>Costs vs charges</h4>
-      <ul>
-        <li><b>Line items</b>: your costs (item, print/unit, setup, shipping) and your selling price per unit.</li>
-        <li><b>All-in cost/unit</b> spreads setup and shipping over the quantity — it is your break-even price.</li>
-        <li><b>Billed to client</b> (setup fees, shipping, discount) changes revenue, not cost.</li>
-        <li><b>Job costs</b> (other costs, payment gateway fee) are costs that aren’t on a line item.</li>
-      </ul>
+      <h4>Order profit</h4>
+      <p>What you keep from the whole order. Setup and shipping are charged to the client at cost, so they do not reduce it.</p>
+      <p>10 units above with ₹700 of setup and shipping → the client pays ₹2,040 + GST + ₹700, and you keep <b>₹840 profit</b>.</p>
     </div>
     <div class="help-col">
-      <h4>Target pricing</h4>
-      <p>Set a target margin. The calculator works out the price you need — including discount, GST and the payment fee — and suggests unit prices (rounded up) that reach it. Apply one row or all at once.</p>
+      <h4>Target price</h4>
+      <p>Target price = cost + your margin. Cost ₹100 + 70% = ₹170.</p>
+      <p>Setup and shipping are not part of the margin or the target price. They are added to the invoice.</p>
     </div>
   </section>
 
-  <div class="workspace">
+  <!-- Info button: explains one metric -->
+  <ng-template #info let-key>
+    <button type="button" class="tip-btn" [attr.aria-label]="tipText(key)"
+      (mouseenter)="showTip($event, key)" (mouseleave)="hideTip()" (focus)="showTip($event, key)" (blur)="hideTip()"
+      (click)="showTip($event, key); $event.stopPropagation()" (keydown.escape)="hideTip()">i</button>
+  </ng-template>
 
-    <!-- ── LEFT PANEL ── -->
-    <aside class="left-panel">
+  <div class="content">
+    <div class="layout">
 
-      <!-- Job -->
-      <div class="panel-block">
-        <p class="panel-heading">Project / Job</p>
-        <div class="field">
-          <label class="label" for="mc-job">Client / job name</label>
-          <input id="mc-job" type="text" class="input" placeholder="e.g. V-Mart Clothing" maxlength="120"
-            [(ngModel)]="jobName" (ngModelChange)="recalc()" />
-        </div>
-      </div>
+      <!-- ════════ INPUTS ════════ -->
+      <div class="form-col" #form>
 
-      <!-- Billed to client -->
-      <div class="panel-block">
-        <p class="panel-heading">Billed to client <span class="heading-tag heading-tag--rev">revenue</span></p>
-        <div class="field-row">
+        <section class="card job-card-form">
           <div class="field">
-            <label class="label" for="mc-setups">Setups / screens</label>
-            <input id="mc-setups" type="number" class="input" min="0" step="1" placeholder="0"
-              [(ngModel)]="setupCount" (ngModelChange)="recalc()" />
+            <label class="label" for="mc-job">Client / job name</label>
+            <input id="mc-job" type="text" class="input" placeholder="e.g. V-Mart Clothing" maxlength="120"
+              [(ngModel)]="jobName" (ngModelChange)="recalc()" />
           </div>
-          <div class="field">
-            <label class="label" for="mc-setupfee">Fee per setup (₹)</label>
-            <input id="mc-setupfee" type="number" class="input" min="0" step="0.01" placeholder="0.00"
-              [(ngModel)]="setupUnit" (ngModelChange)="recalc()" />
+          <div class="product-tabs" role="group" aria-label="Products in this job">
+            <button type="button" class="chip" *ngFor="let row of rows; let i = index; trackBy: trackById"
+              [class.chip--on]="i === selectedIndex" [attr.aria-pressed]="i === selectedIndex" (click)="select(row.id)">{{ rowName(i) }}</button>
+            <button type="button" class="chip chip--add" (click)="addRow()">+ Add product</button>
           </div>
-        </div>
-        <div class="field-row">
-          <div class="field">
-            <label class="label" for="mc-ship">Shipping charged (₹)</label>
-            <input id="mc-ship" type="number" class="input" min="0" step="0.01" placeholder="0.00"
-              [(ngModel)]="shipping" (ngModelChange)="recalc()" />
-          </div>
-          <div class="field">
-            <label class="label" for="mc-disc">Discount (%)</label>
-            <input id="mc-disc" type="number" class="input" min="0" max="100" step="0.1" placeholder="0"
-              [(ngModel)]="discountPct" (ngModelChange)="recalc()" />
-          </div>
-        </div>
-        <p class="field-hint">Their costs go on the line items (setup / ship columns).</p>
-      </div>
+        </section>
 
-      <!-- Job costs -->
-      <div class="panel-block">
-        <p class="panel-heading">Job costs <span class="heading-tag heading-tag--cost">cost</span></p>
-        <div class="field-row">
-          <div class="field">
-            <label class="label" for="mc-other">Other costs (₹)</label>
-            <input id="mc-other" type="number" class="input" min="0" step="0.01" placeholder="0.00"
-              title="Design, packaging, courier, commission… anything not on a line item"
-              [(ngModel)]="otherCost" (ngModelChange)="recalc()" />
+        <!-- A -->
+        <section class="card" aria-labelledby="mc-sec-a">
+          <h2 class="card-title" id="mc-sec-a">Product details</h2>
+          <div class="grid-2">
+            <div class="field">
+              <label class="label" for="mc-item">Product / service name</label>
+              <input id="mc-item" type="text" class="input" placeholder="T-shirt, hoodie, banner…" maxlength="200"
+                [(ngModel)]="selected.item" (ngModelChange)="recalc()" />
+            </div>
+            <div class="field">
+              <label class="label" for="mc-qty">Order quantity</label>
+              <input id="mc-qty" type="number" class="input" min="0" step="any" inputmode="decimal" placeholder="0"
+                [class.input--invalid]="isNegative(selected.qty)" [(ngModel)]="selected.qty" (ngModelChange)="recalc()" />
+              <p class="field-error" *ngIf="isNegative(selected.qty)">Enter 0 or more. This counts as 0.</p>
+            </div>
+            <div class="field">
+              <label class="label" for="mc-cost">Cost per unit</label>
+              <div class="money"><span>₹</span>
+                <input id="mc-cost" type="number" class="input" min="0" step="any" inputmode="decimal" placeholder="0.00"
+                  [class.input--invalid]="isNegative(selected.unitCost)" [(ngModel)]="selected.unitCost" (ngModelChange)="recalc()" /></div>
+              <p class="field-error" *ngIf="isNegative(selected.unitCost)">Enter 0 or more. This counts as 0.</p>
+            </div>
+            <div class="field">
+              <label class="label" for="mc-print">Printing cost per unit</label>
+              <div class="money"><span>₹</span>
+                <input id="mc-print" type="number" class="input" min="0" step="any" inputmode="decimal" placeholder="0.00"
+                  [class.input--invalid]="isNegative(selected.decoUnit)" [(ngModel)]="selected.decoUnit" (ngModelChange)="recalc()" /></div>
+              <p class="field-error" *ngIf="isNegative(selected.decoUnit)">Enter 0 or more. This counts as 0.</p>
+            </div>
           </div>
-          <div class="field">
-            <label class="label" for="mc-fee">Payment fee (%)</label>
-            <input id="mc-fee" type="number" class="input" min="0" max="20" step="0.01" placeholder="0"
-              title="Gateway fee on the amount collected (incl. GST), e.g. Razorpay ~2%"
-              [(ngModel)]="paymentFeePct" (ngModelChange)="recalc()" />
+          <p class="result-line">
+            <span>Product cost per unit <ng-container *ngTemplateOutlet="info; context: { $implicit: 'productCost' }"></ng-container></span>
+            <strong>{{ fmt(selectedResult.productCostPerUnit) }}</strong>
+          </p>
+        </section>
+
+        <!-- B -->
+        <section class="card card--once" aria-labelledby="mc-sec-b">
+          <h2 class="card-title" id="mc-sec-b">One-Time Order Expenses – Applied Once Per Order</h2>
+          <div class="grid-2">
+            <div class="field">
+              <label class="label" for="mc-setup">Setup cost
+                <ng-container *ngTemplateOutlet="info; context: { $implicit: 'setup' }"></ng-container></label>
+              <div class="money"><span>₹</span>
+                <input id="mc-setup" type="number" class="input" min="0" step="any" inputmode="decimal" placeholder="0.00"
+                  [class.input--invalid]="isNegative(selected.setup)" [(ngModel)]="selected.setup" (ngModelChange)="recalc()" /></div>
+              <p class="field-error" *ngIf="isNegative(selected.setup)">Enter 0 or more. This counts as 0.</p>
+            </div>
+            <div class="field">
+              <label class="label" for="mc-ship">Shipping cost
+                <ng-container *ngTemplateOutlet="info; context: { $implicit: 'shipping' }"></ng-container></label>
+              <div class="money"><span>₹</span>
+                <input id="mc-ship" type="number" class="input" min="0" step="any" inputmode="decimal" placeholder="0.00"
+                  [class.input--invalid]="isNegative(selected.ship)" [(ngModel)]="selected.ship" (ngModelChange)="recalc()" /></div>
+              <p class="field-error" *ngIf="isNegative(selected.ship)">Enter 0 or more. This counts as 0.</p>
+            </div>
           </div>
-        </div>
-        <div class="field">
-          <label class="label">GST rate</label>
+          <p class="card-note">Charged to the client at cost, without GST. They are not included in the margin or the target price, and they do not reduce your profit.</p>
+          <p class="card-note" *ngIf="rows.length > 1">Each product has its own setup and shipping. If one shipment covers several products, enter it on just one of them.</p>
+        </section>
+
+        <!-- C -->
+        <section class="card" aria-labelledby="mc-sec-c">
+          <h2 class="card-title" id="mc-sec-c">Pricing &amp; target margin</h2>
+          <div class="grid-2">
+            <div class="field">
+              <label class="label" for="mc-price">Selling price per unit
+                <ng-container *ngTemplateOutlet="info; context: { $implicit: 'sellPrice' }"></ng-container></label>
+              <div class="money"><span>₹</span>
+                <input id="mc-price" type="number" class="input input--strong" min="0" step="any" inputmode="decimal" placeholder="0.00"
+                  [class.input--invalid]="isNegative(selected.quoteUnit)" [(ngModel)]="selected.quoteUnit" (ngModelChange)="recalc()" /></div>
+              <p class="field-error" *ngIf="isNegative(selected.quoteUnit)">Enter 0 or more. This counts as 0.</p>
+              <p class="field-warn" [class.field-warn--loss]="isLoss(selectedIndex)"
+                *ngIf="selectedResult.productCostPerUnit > 0 && rowStateHint(selectedIndex) as hint">{{ hint }}</p>
+            </div>
+            <div class="field">
+              <label class="label" for="mc-target">Target margin
+                <ng-container *ngTemplateOutlet="info; context: { $implicit: 'targetMargin' }"></ng-container></label>
+              <div class="target-input">
+                <input type="range" min="0" max="200" step="1" aria-label="Target margin slider"
+                  [ngModel]="targetPct ?? 0" (ngModelChange)="targetPct = $event; recalc()" />
+                <div class="percent">
+                  <input id="mc-target" type="number" class="input" min="0" max="1000" step="any" inputmode="decimal"
+                    [class.input--invalid]="targetError" [attr.aria-invalid]="!!targetError"
+                    [(ngModel)]="targetPct" (ngModelChange)="recalc()" /><span>%</span></div>
+              </div>
+              <p class="field-error" *ngIf="targetError" role="alert">{{ targetError }}</p>
+              <p class="field-hint" *ngIf="!targetError">Added on top of cost.{{ rows.length > 1 ? ' Applies to every product in this job.' : '' }}</p>
+            </div>
+          </div>
+
+          <div class="targets">
+            <div class="target-box">
+              <span class="target-name">Target selling price per unit
+                <ng-container *ngTemplateOutlet="info; context: { $implicit: 'targetPrice' }"></ng-container></span>
+              <strong class="target-value">{{ fmt(selectedResult.targetPrice) }}</strong>
+              <span class="target-scope" *ngIf="selectedResult.targetPrice !== null && !summary.discountAmount">{{ fmt(selectedResult.productCostPerUnit) }} cost + {{ targetPct }}%</span>
+              <span class="target-scope">Setup and shipping are not included</span>
+              <button type="button" class="link-btn" *ngIf="applied(selectedResult.targetPrice) as p" [disabled]="p === selected.quoteUnit"
+                (click)="usePrice(selectedResult.targetPrice)">{{ p === selected.quoteUnit ? 'Price in use' : 'Use ' + fmt(p) }}</button>
+            </div>
+          </div>
+          <div class="target-foot">
+            <label class="label label--inline" for="mc-round">Round up to</label>
+            <select id="mc-round" class="input input--select" [(ngModel)]="priceRounding" (ngModelChange)="recalc()">
+              <option *ngFor="let s of roundingSteps" [ngValue]="s">₹{{ s }}</option>
+            </select>
+            <button type="button" class="link-btn" *ngIf="rows.length > 1 && !targetError" (click)="applyTargetToAll()">Use the target price on every product</button>
+          </div>
+        </section>
+
+        <!-- GST -->
+        <section class="card" aria-labelledby="mc-sec-gst">
+          <h2 class="card-title" id="mc-sec-gst">GST (required)</h2>
           <div class="chip-row">
-            <button type="button" class="chip" *ngFor="let g of gstPresets" [class.chip--on]="gstRate === g" (click)="setGst(g)">{{ g }}%</button>
-            <input type="number" class="input input--sm" min="0" max="100" step="0.1" aria-label="Custom GST rate"
-              [(ngModel)]="gstRate" (ngModelChange)="recalc()" />
+            <button type="button" class="chip" *ngFor="let g of gstPresets" [class.chip--on]="gstRate === g" [attr.aria-pressed]="gstRate === g" (click)="setGst(g)">{{ g }}%</button>
+            <div class="percent percent--sm"><input id="mc-gst" type="number" class="input" min="0" max="100" step="any" required aria-label="GST rate"
+              [class.input--invalid]="gstError" [attr.aria-invalid]="!!gstError" [(ngModel)]="gstRate" (ngModelChange)="recalc()" /><span>%</span></div>
           </div>
-        </div>
-      </div>
+          <p class="field-error" *ngIf="gstError" role="alert">{{ gstError }}</p>
+          <p class="result-line"><span>GST on products ({{ fmt(summary.lineRevenue) }})</span><strong>{{ fmt(summary.gstAmount) }}</strong></p>
+        </section>
 
-      <!-- Profit summary -->
-      <div class="panel-block panel-block--dark">
-        <p class="panel-heading">Profit</p>
-        <div class="stat-list">
-          <div class="stat-row">
-            <span class="stat-name">Revenue (ex GST)</span>
-            <span class="stat-val">{{ fmt(summary.taxableValue) }}</span>
-          </div>
-          <div class="stat-row">
-            <span class="stat-name">− Line item costs</span>
-            <span class="stat-val">{{ fmt(summary.lineCost) }}</span>
-          </div>
-          <div class="stat-row" *ngIf="summary.otherCost">
-            <span class="stat-name">− Other job costs</span>
-            <span class="stat-val">{{ fmt(summary.otherCost) }}</span>
-          </div>
-          <div class="stat-row" *ngIf="summary.paymentFee">
-            <span class="stat-name">− Payment fee</span>
-            <span class="stat-val">{{ fmt(summary.paymentFee) }}</span>
-          </div>
-          <div class="stat-row stat-row--profit" [class.stat-row--loss]="summary.netProfit < 0">
-            <span class="stat-name">= Net profit</span>
-            <span class="stat-val stat-val--profit">{{ fmt(summary.netProfit) }}</span>
-          </div>
-          <div class="margin-card" [attr.data-health]="health(summary.marginPct)" title="Net profit ÷ all-in cost">
-            <span class="margin-card-val">{{ fmtPct(summary.marginPct) }}</span>
-            <span class="margin-card-lbl">Margin <small>(profit ÷ cost)</small></span>
-          </div>
-        </div>
-      </div>
-
-      <!-- Health -->
-      <div class="panel-block">
-        <p class="panel-heading">Profit health</p>
-        <div class="health-gauge">
-          <div class="gauge-bar">
-            <div class="gauge-fill" [attr.data-health]="health(summary.marginPct)" [style.width]="gaugeWidth(summary.marginPct)"></div>
-          </div>
-          <div class="gauge-pct">{{ fmtPct(summary.marginPct) }}</div>
-        </div>
-        <div class="health-bands">
-          <div class="band" *ngFor="let b of bandLabels" [ngClass]="b.cls">{{ b.text }}</div>
-        </div>
-        <div class="health-row">
-          <div class="health-status" [attr.data-health]="health(summary.marginPct)">{{ healthLabel(summary.marginPct) }}</div>
-          <span class="health-note" *ngIf="summary.lossRows">{{ summary.lossRows }} item{{ summary.lossRows === 1 ? '' : 's' }} below cost</span>
-          <span class="health-note" *ngIf="!summary.lossRows && summary.unpricedRows">{{ summary.unpricedRows }} item{{ summary.unpricedRows === 1 ? '' : 's' }} without a price</span>
-        </div>
-      </div>
-
-      <!-- Target pricing -->
-      <div class="panel-block panel-block--target">
-        <p class="panel-heading">Target pricing</p>
-        <div class="field-row field-row--target">
-          <label class="label label--inline" for="mc-target">Target margin</label>
-          <div class="input-suffix">
-            <input id="mc-target" type="number" class="input" min="0" max="1000" step="1"
-              [(ngModel)]="targetPct" (ngModelChange)="recalc()" />
-            <span>%</span>
-          </div>
-          <select class="input input--select" [(ngModel)]="priceRounding" (ngModelChange)="recalc()" aria-label="Round prices up to">
-            <option *ngFor="let s of roundingSteps" [ngValue]="s">↑ ₹{{ s }}</option>
-          </select>
-        </div>
-        <p class="field-hint">Selling price = all-in cost + {{ fmtPct(target.marginPct, 0) }}. Prices round up to the step chosen.</p>
-
-        <div class="target-result" *ngIf="!target.reachable">
-          This target can’t be reached with the current payment fee — lower the target or the fee.
-        </div>
-        <ng-container *ngIf="target.reachable && summary.lineCost > 0">
-          <div class="target-result target-result--met" *ngIf="target.met">
-            ✓ Target met — current revenue {{ fmt(summary.taxableValue) }} is above the {{ fmt(target.requiredTaxable) }} needed.
-          </div>
-          <div class="target-result" *ngIf="!target.met">
-            Revenue needed (ex GST): <b>{{ fmt(target.requiredTaxable) }}</b>
-            <span class="target-gap">{{ fmt(target.shortfall) }} more than now</span>
-            <span class="target-sub">Invoice incl. GST: {{ fmt(target.requiredInvoiceTotal) }}</span>
-          </div>
-          <div class="target-sub">Break-even revenue (ex GST): {{ fmt(summary.breakEvenTaxable) }}</div>
-          <button type="button" class="btn btn--primary btn--full" [disabled]="!canApplySuggestions" (click)="applySuggestedPrices()">
-            Apply suggested prices to all items
+        <!-- Optional adjustments -->
+        <section class="card">
+          <button type="button" class="collapse-btn" [attr.aria-expanded]="showAdjustments" aria-controls="mc-adjust"
+            (click)="showAdjustments = !showAdjustments">
+            <span class="card-title">Discount &amp; other job costs</span>
+            <span class="collapse-hint">Optional</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" [class.open]="showAdjustments"><polyline points="6 9 12 15 18 9"/></svg>
           </button>
-        </ng-container>
-        <p class="field-hint" *ngIf="target.reachable && summary.lineCost === 0">Add line-item costs to get suggested prices.</p>
+          <div id="mc-adjust" *ngIf="showAdjustments">
+            <div class="grid-3">
+              <div class="field">
+                <label class="label" for="mc-disc">Discount to client</label>
+                <div class="percent"><input id="mc-disc" type="number" class="input" min="0" max="100" step="any" placeholder="0"
+                  [(ngModel)]="discountPct" (ngModelChange)="recalc()" /><span>%</span></div>
+              </div>
+              <div class="field">
+                <label class="label" for="mc-other">Other job costs
+                  <ng-container *ngTemplateOutlet="info; context: { $implicit: 'otherCost' }"></ng-container></label>
+                <div class="money"><span>₹</span><input id="mc-other" type="number" class="input" min="0" step="any" placeholder="0.00"
+                  [(ngModel)]="otherCost" (ngModelChange)="recalc()" /></div>
+              </div>
+              <div class="field">
+                <label class="label" for="mc-fee">Payment fee
+                  <ng-container *ngTemplateOutlet="info; context: { $implicit: 'paymentFee' }"></ng-container></label>
+                <div class="percent"><input id="mc-fee" type="number" class="input" min="0" max="20" step="any" placeholder="0"
+                  [(ngModel)]="paymentFeePct" (ngModelChange)="recalc()" /><span>%</span></div>
+              </div>
+            </div>
+
+            <p class="card-note">Other job costs and the payment fee are added to the client’s invoice without GST. They do not reduce your profit.</p>
+
+            <div class="legacy" *ngIf="hasBilledCharges">
+              <p class="legacy-title">Charges billed to the client</p>
+              <p class="card-note">This job was saved with setup and shipping charged to the client separately. These amounts are on the invoice in place of the setup and shipping costs above. Set them to 0 to charge the costs instead.</p>
+              <div class="grid-3">
+                <div class="field"><label class="label" for="mc-bcount">Setups billed</label>
+                  <input id="mc-bcount" type="number" class="input" min="0" step="any" [(ngModel)]="setupCount" (ngModelChange)="recalc()" /></div>
+                <div class="field"><label class="label" for="mc-bfee">Charge per setup</label>
+                  <div class="money"><span>₹</span><input id="mc-bfee" type="number" class="input" min="0" step="any" [(ngModel)]="setupUnit" (ngModelChange)="recalc()" /></div></div>
+                <div class="field"><label class="label" for="mc-bship">Delivery charge</label>
+                  <div class="money"><span>₹</span><input id="mc-bship" type="number" class="input" min="0" step="any" [(ngModel)]="shipping" (ngModelChange)="recalc()" /></div></div>
+              </div>
+            </div>
+
+          </div>
+        </section>
       </div>
 
-      <!-- Invoice breakdown -->
-      <div class="panel-block panel-block--accent">
-        <p class="panel-heading">Invoice breakdown</p>
-        <div class="breakdown-list">
-          <div class="breakdown-row">
-            <span>Line items</span>
-            <strong>{{ fmt(summary.lineRevenueGross) }}</strong>
+      <!-- ════════ D: FINANCIAL SUMMARY ════════ -->
+      <aside class="summary-col" aria-labelledby="mc-sec-d">
+        <div class="summary-head">
+          <h2 class="card-title" id="mc-sec-d">Financial summary</h2>
+          <span class="summary-scope">{{ rows.length > 1 ? 'All ' + rows.length + ' products' : rowName(0) }}</span>
+        </div>
+
+        <h3 class="group-title">Overall order <small>setup and shipping included</small></h3>
+        <div class="metrics">
+          <div class="metric metric--lead metric--wide" [attr.data-tone]="tone(summary.netProfit, summary.lineRevenue)">
+            <span class="metric-name">Overall order profit <ng-container *ngTemplateOutlet="info; context: { $implicit: 'orderProfit' }"></ng-container></span>
+            <strong class="metric-value">{{ fmt(summary.netProfit) }}</strong>
+            <span class="metric-sub">{{ !summary.lineRevenue ? 'Add a selling price' : summary.netProfit > 0 ? '▲ Making a profit' : summary.netProfit < 0 ? '▼ Making a loss' : 'Breaking even' }}</span>
           </div>
-          <div class="breakdown-row" *ngIf="summary.discountAmount">
-            <span>− Discount ({{ discountPct || 0 }}%)</span>
-            <strong>{{ fmt(-summary.discountAmount) }}</strong>
+          <div class="metric">
+            <span class="metric-name">Total revenue <ng-container *ngTemplateOutlet="info; context: { $implicit: 'revenue' }"></ng-container></span>
+            <strong class="metric-value">{{ fmt(summary.taxableValue) }}</strong>
           </div>
-          <div class="breakdown-row" *ngIf="summary.setupFees">
-            <span>+ Setup fees ({{ setupCount || 0 }} × {{ fmt(setupUnit || 0) }})</span>
-            <strong>{{ fmt(summary.setupFees) }}</strong>
+          <div class="metric">
+            <span class="metric-name">Total order cost <ng-container *ngTemplateOutlet="info; context: { $implicit: 'totalCost' }"></ng-container></span>
+            <strong class="metric-value">{{ fmt(summary.allInCost) }}</strong>
           </div>
-          <div class="breakdown-row" *ngIf="summary.shippingFee">
-            <span>+ Shipping</span>
-            <strong>{{ fmt(summary.shippingFee) }}</strong>
-          </div>
-          <div class="breakdown-row breakdown-row--sub">
-            <span>Taxable value</span>
-            <strong>{{ fmt(summary.taxableValue) }}</strong>
-          </div>
-          <div class="breakdown-row">
-            <span>+ GST ({{ gstRate || 0 }}%)</span>
-            <strong>{{ fmt(summary.gstAmount) }}</strong>
-          </div>
-          <div class="breakdown-row breakdown-row--total">
-            <span>Invoice total (incl. GST)</span>
-            <strong>{{ fmt(summary.invoiceTotal) }}</strong>
+          <div class="metric metric--wide">
+            <span class="metric-name">Fully loaded cost per unit <ng-container *ngTemplateOutlet="info; context: { $implicit: 'loadedCost' }"></ng-container></span>
+            <strong class="metric-value">{{ fmt(summary.loadedCostPerUnit) }}</strong>
+            <span class="metric-sub" *ngIf="summary.totalQty">{{ rows.length > 1 ? 'Average across' : 'Across' }} {{ fmtQty(summary.totalQty) }} units</span>
           </div>
         </div>
-      </div>
 
-    </aside>
+        <h3 class="group-title">Product only <small>before setup and shipping</small></h3>
+        <div class="metrics">
+          <div class="metric" [attr.data-tone]="tone(summary.productGrossProfit, summary.lineRevenue)">
+            <span class="metric-name">Product gross profit <ng-container *ngTemplateOutlet="info; context: { $implicit: 'productProfit' }"></ng-container></span>
+            <strong class="metric-value">{{ fmt(summary.productGrossProfit) }}</strong>
+          </div>
+          <div class="metric" [attr.data-tone]="tone(summary.productGrossProfit, summary.lineRevenue)">
+            <span class="metric-name">Margin <ng-container *ngTemplateOutlet="info; context: { $implicit: 'productMargin' }"></ng-container></span>
+            <strong class="metric-value">{{ fmtPct(summary.productMarginPct) }}</strong>
+            <span class="metric-sub">{{ healthLabel(summary.productMarginPct) }}</span>
+          </div>
+        </div>
 
-    <!-- ── MAIN TABLE AREA ── -->
-    <main class="main">
+        <h3 class="group-title">Client invoice <small>GST included</small></h3>
+        <dl class="ledger">
+          <div><dt>Products</dt><dd>{{ fmt(summary.lineRevenueGross) }}</dd></div>
+          <div *ngIf="summary.discountAmount"><dt>Discount ({{ discountPct }}%)</dt><dd>{{ fmt(-summary.discountAmount) }}</dd></div>
+          <div><dt>GST on products ({{ gstRate || 0 }}%)</dt><dd>{{ fmt(summary.gstAmount) }}</dd></div>
+          <ng-container *ngIf="!summary.billedFees">
+            <div><dt>Setup</dt><dd>{{ fmt(summary.totalSetup) }}</dd></div>
+            <div><dt>Shipping</dt><dd>{{ fmt(summary.totalShip) }}</dd></div>
+          </ng-container>
+          <div *ngIf="summary.billedFees"><dt>Setup and delivery billed</dt><dd>{{ fmt(summary.billedFees) }}</dd></div>
+          <div *ngIf="summary.otherCost"><dt>Other job costs</dt><dd>{{ fmt(summary.otherCost) }}</dd></div>
+          <div *ngIf="summary.paymentFee"><dt>Payment fee ({{ paymentFeePct }}%)</dt><dd>{{ fmt(summary.paymentFee) }}</dd></div>
+          <div class="ledger-total"><dt>Invoice total</dt><dd>{{ fmt(summary.invoiceTotal) }}</dd></div>
+        </dl>
 
+        <ng-container *ngIf="summary.billedFees">
+          <h3 class="group-title">From product profit to order profit</h3>
+          <dl class="ledger">
+            <div><dt>Product gross profit</dt><dd>{{ fmt(summary.productGrossProfit) }}</dd></div>
+            <div><dt>Setup and delivery billed</dt><dd>+{{ fmt(summary.billedFees) }}</dd></div>
+            <div><dt>Setup and shipping cost</dt><dd>{{ fmt(-summary.oneTimeCost) }}</dd></div>
+            <div class="ledger-total"><dt>Overall order profit</dt><dd>{{ fmt(summary.netProfit) }}</dd></div>
+          </dl>
+        </ng-container>
+      </aside>
+    </div>
+
+    <!-- ════════ RESULTS TABLE ════════ -->
+    <section class="card table-card" aria-labelledby="mc-results">
       <div class="table-toolbar">
-        <h2 class="table-title">Line items</h2>
+        <h2 class="card-title" id="mc-results">Results by product</h2>
         <span class="table-sub" *ngIf="summary.discountAmount">Revenue and profit are after the {{ discountPct }}% discount</span>
         <div class="toolbar-right">
           <button class="btn btn--ghost" *ngIf="canSave" (click)="newJob()">New Job</button>
           <button class="btn btn--ghost" (click)="clearRows()">Clear All</button>
-          <button class="btn btn--primary" (click)="addRow()">+ Add Item</button>
+          <button class="btn btn--primary" (click)="addRow(); form.scrollIntoView({ behavior: 'smooth' })">+ Add product</button>
         </div>
       </div>
 
-      <div class="table-wrap" *ngIf="rows.length > 0">
+      <div class="table-wrap" tabindex="0" role="region" aria-labelledby="mc-results">
         <table class="data-table">
           <thead>
             <tr>
-              <th class="col-item">Product / service</th>
-              <th class="col-num">Qty</th>
-              <th class="col-num" title="Your cost per unit">Cost/unit</th>
-              <th class="col-num" title="Print / decoration cost per unit">Print/unit</th>
-              <th class="col-num" title="Setup cost for this item (once)">Setup cost</th>
-              <th class="col-num" title="Shipping cost for this item (once)">Ship cost</th>
-              <th class="col-num col-calc col-key">Total cost</th>
-              <th class="col-num col-calc" title="Total cost ÷ qty — your break-even price per unit">All-in cost/unit</th>
-              <th class="col-num">Sell price/unit</th>
-              <th class="col-num col-calc col-key">Revenue</th>
-              <th class="col-num col-calc">Profit</th>
-              <th class="col-num col-calc" title="Profit ÷ cost">Margin</th>
-              <th class="col-num col-calc" [title]="'Price per unit to reach the ' + fmtPct(target.marginPct, 0) + ' margin target for the whole job'">Target price</th>
-              <th class="col-del"></th>
+              <th class="col-item">Product / Service</th>
+              <th>Qty</th>
+              <th>Unit Cost</th>
+              <th>Print / Unit</th>
+              <th>Product Cost / Unit <ng-container *ngTemplateOutlet="info; context: { $implicit: 'productCost' }"></ng-container></th>
+              <th>Setup Cost</th>
+              <th>Shipping Cost</th>
+              <th>Total Order Cost <ng-container *ngTemplateOutlet="info; context: { $implicit: 'rowTotalCost' }"></ng-container></th>
+              <th>Fully Loaded Cost / Unit <ng-container *ngTemplateOutlet="info; context: { $implicit: 'loadedCost' }"></ng-container></th>
+              <th>Sell Price / Unit</th>
+              <th>Revenue <ng-container *ngTemplateOutlet="info; context: { $implicit: 'revenue' }"></ng-container></th>
+              <th>Order Profit <ng-container *ngTemplateOutlet="info; context: { $implicit: 'orderProfit' }"></ng-container></th>
+              <th>Margin <ng-container *ngTemplateOutlet="info; context: { $implicit: 'productMargin' }"></ng-container></th>
+              <th>Target Price <ng-container *ngTemplateOutlet="info; context: { $implicit: 'targetPrice' }"></ng-container></th>
+              <th class="col-actions"><span class="sr-only">Actions</span></th>
             </tr>
           </thead>
           <tbody>
             <tr *ngFor="let row of rows; let i = index; trackBy: trackById"
-              [class.row--loss]="calcRow(i)?.state === 'loss'">
+              [class.row--on]="i === selectedIndex" (click)="select(row.id)">
               <td class="col-item">
-                <input type="text" class="cell-input cell-input--text" placeholder="T-Shirt, Hoodie, Banner…" maxlength="200"
-                  [(ngModel)]="row.item" (ngModelChange)="recalc()" />
-                <span class="row-hint" *ngIf="rowStateHint(i) as hint" [class.row-hint--loss]="calcRow(i)?.state === 'loss'">{{ hint }}</span>
+                <button type="button" class="row-name" (click)="editRow(row.id, form)" title="Edit this product">{{ rowName(i) }}</button>
+                <span class="row-hint" *ngIf="rowStateHint(i) as hint" [class.row-hint--loss]="isLoss(i)">{{ hint }}</span>
               </td>
-              <td class="col-num">
-                <input type="number" class="cell-input" min="0" placeholder="0" [class.cell-input--invalid]="(row.qty ?? 0) < 0"
-                  [(ngModel)]="row.qty" (ngModelChange)="recalc()" />
-              </td>
-              <td class="col-num">
-                <input type="number" class="cell-input" min="0" step="0.01" placeholder="0.00" [class.cell-input--invalid]="(row.unitCost ?? 0) < 0"
-                  [(ngModel)]="row.unitCost" (ngModelChange)="recalc()" />
-              </td>
-              <td class="col-num">
-                <input type="number" class="cell-input" min="0" step="0.01" placeholder="0.00" [class.cell-input--invalid]="(row.decoUnit ?? 0) < 0"
-                  [(ngModel)]="row.decoUnit" (ngModelChange)="recalc()" />
-              </td>
-              <td class="col-num">
-                <input type="number" class="cell-input" min="0" step="0.01" placeholder="0.00" [class.cell-input--invalid]="(row.setup ?? 0) < 0"
-                  [(ngModel)]="row.setup" (ngModelChange)="recalc()" />
-              </td>
-              <td class="col-num">
-                <input type="number" class="cell-input" min="0" step="0.01" placeholder="0.00" [class.cell-input--invalid]="(row.ship ?? 0) < 0"
-                  [(ngModel)]="row.ship" (ngModelChange)="recalc()" />
-              </td>
-              <td class="col-num col-calc col-key"
-                [title]="'Items ' + fmt(calcRow(i)?.cog) + ' + print ' + fmt(calcRow(i)?.decoCost) + ' + setup + shipping'">
-                {{ fmt(calcRow(i)?.totalCost) }}
-              </td>
-              <td class="col-num col-calc">{{ fmt(calcRow(i)?.costPerUnit) }}</td>
-              <td class="col-num">
-                <input type="number" class="cell-input cell-input--price" min="0" step="0.01" placeholder="0.00"
-                  [class.cell-input--invalid]="(row.quoteUnit ?? 0) < 0"
-                  [(ngModel)]="row.quoteUnit" (ngModelChange)="recalc()" />
-              </td>
-              <td class="col-num col-calc col-key">{{ fmt(calcRow(i)?.revenue) }}</td>
-              <td class="col-num col-calc" [class.num--loss]="(calcRow(i)?.profit ?? 0) < 0">
-                {{ fmt(calcRow(i)?.profit) }}
-                <span class="cell-sub" *ngIf="calcRow(i)?.profitPerUnit !== null">{{ fmt(calcRow(i)?.profitPerUnit) }}/unit</span>
-              </td>
-              <td class="col-num col-calc">
-                <span class="margin-pill" [attr.data-health]="health(calcRow(i)?.marginPct)">
-                  {{ fmtPct(calcRow(i)?.marginPct) }}
-                </span>
-              </td>
-              <td class="col-num col-calc">
-                <button type="button" class="target-chip" *ngIf="calcRow(i)?.suggestedUnitPrice as sp; else noTarget"
-                  [class.target-chip--same]="sp === row.quoteUnit" [disabled]="sp === row.quoteUnit"
-                  (click)="applySuggestedPrice(i)" [title]="sp === row.quoteUnit ? 'Already at the target price' : 'Use this price'">
-                  {{ fmt(sp) }}
-                </button>
-                <ng-template #noTarget><span class="cell-muted">—</span></ng-template>
-              </td>
-              <td class="col-del">
+              <td>{{ fmtQty(calcRow(i).qty) }}</td>
+              <td>{{ fmt(row.unitCost && row.unitCost > 0 ? row.unitCost : 0) }}</td>
+              <td>{{ fmt(row.decoUnit && row.decoUnit > 0 ? row.decoUnit : 0) }}</td>
+              <td>{{ fmt(calcRow(i).productCostPerUnit) }}</td>
+              <td>{{ fmt(calcRow(i).setup) }}</td>
+              <td>{{ fmt(calcRow(i).ship) }}</td>
+              <td class="col-key">{{ fmt(calcRow(i).totalCost) }}</td>
+              <td>{{ fmt(calcRow(i).costPerUnit) }}</td>
+              <td>{{ fmt(row.quoteUnit && row.quoteUnit > 0 ? row.quoteUnit : 0) }}</td>
+              <td class="col-key">{{ fmt(calcRow(i).revenue) }}</td>
+              <td class="col-key" [attr.data-tone]="tone(calcRow(i).profit, calcRow(i).productRevenue)">{{ fmt(calcRow(i).profit) }}</td>
+              <td><span class="margin-pill" [attr.data-health]="health(calcRow(i).productMarginPct)">{{ fmtPct(calcRow(i).productMarginPct) }}</span></td>
+              <td>{{ fmt(calcRow(i).targetPrice) }}</td>
+              <td class="col-actions">
                 <div class="row-actions">
-                  <button class="del-btn del-btn--neutral" (click)="duplicateRow(i)" title="Duplicate row" aria-label="Duplicate row">
+                  <button class="del-btn del-btn--neutral" (click)="duplicateRow(i); $event.stopPropagation()" title="Duplicate product" [attr.aria-label]="'Duplicate ' + rowName(i)">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                   </button>
-                  <button class="del-btn" (click)="deleteRow(row.id)" title="Remove row" aria-label="Remove row">
+                  <button class="del-btn" (click)="deleteRow(row.id); $event.stopPropagation()" title="Remove product" [attr.aria-label]="'Remove ' + rowName(i)">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                   </button>
                 </div>
               </td>
             </tr>
           </tbody>
-          <tfoot>
+          <tfoot *ngIf="rows.length > 1">
             <tr>
-              <td class="col-item">TOTAL</td>
-              <td class="col-num">{{ summary.totalQty || '—' }}</td>
-              <td class="col-num"></td>
-              <td class="col-num"></td>
-              <td class="col-num col-calc">{{ fmt(summary.totalSetup) }}</td>
-              <td class="col-num col-calc">{{ fmt(summary.totalShip) }}</td>
-              <td class="col-num col-calc col-key">{{ fmt(summary.lineCost) }}</td>
-              <td class="col-num col-calc" title="Average all-in cost per unit">{{ summary.totalQty ? fmt(summary.lineCost / summary.totalQty) : '—' }}</td>
-              <td class="col-num"></td>
-              <td class="col-num col-calc col-key">{{ fmt(summary.lineRevenue) }}</td>
-              <td class="col-num col-calc" [class.num--loss]="summary.lineProfit < 0">
-                {{ fmt(summary.lineProfit) }}
-                <span class="cell-sub" *ngIf="summary.totalQty">{{ fmt(summary.lineProfit / summary.totalQty) }}/unit</span>
-              </td>
-              <td class="col-num col-calc">
-                <span class="margin-pill" [attr.data-health]="health(summary.lineMarginPct)">{{ fmtPct(summary.lineMarginPct) }}</span>
-              </td>
-              <td class="col-num"></td>
-              <td class="col-del"></td>
+              <td class="col-item">Total</td>
+              <td>{{ fmtQty(summary.totalQty) }}</td>
+              <td></td>
+              <td></td>
+              <td></td>
+              <td>{{ fmt(summary.totalSetup) }}</td>
+              <td>{{ fmt(summary.totalShip) }}</td>
+              <td class="col-key">{{ fmt(summary.lineCost) }}</td>
+              <td>{{ summary.totalQty ? fmt(summary.lineCost / summary.totalQty) : '—' }}</td>
+              <td></td>
+              <td class="col-key">{{ fmt(summary.lineRevenue + summary.oneTimeCharged) }}</td>
+              <td class="col-key" [attr.data-tone]="tone(summary.lineProfit + summary.oneTimeCharged, summary.lineRevenue)">{{ fmt(summary.lineProfit + summary.oneTimeCharged) }}</td>
+              <td><span class="margin-pill" [attr.data-health]="health(summary.productMarginPct)">{{ fmtPct(summary.productMarginPct) }}</span></td>
+              <td></td>
+              <td class="col-actions"></td>
             </tr>
           </tfoot>
         </table>
-        <p class="table-note">Line-item totals only. The profit panel adds billed setup fees and shipping, other job costs and the payment fee.</p>
       </div>
-
-      <div class="empty-state" *ngIf="rows.length === 0">
-        <div class="empty-icon">◈</div>
-        <p class="empty-text">No line items yet</p>
-        <p class="empty-sub">Click <strong>Add Item</strong> to begin, or open a saved job</p>
-        <button class="btn btn--primary mt-16" (click)="openDrawer()">Open Saved Jobs</button>
-      </div>
-    </main>
+      <p class="table-note" *ngIf="hasAdjustments">Other job costs, the payment fee and billed charges belong to the whole job, so they appear in the financial summary and not in these rows.</p>
+    </section>
   </div>
 
   <!-- ════════ JOBS DRAWER ════════ -->
@@ -487,6 +504,8 @@
   </aside>
 
 </div>
+
+<div class="tooltip" *ngIf="tip as t" role="tooltip" [style.left.px]="t.left" [style.top.px]="t.top">{{ t.text }}</div>
 
 <!-- Toast -->
 <div class="toast" [class.show]="toastVisible" role="status" aria-live="polite">

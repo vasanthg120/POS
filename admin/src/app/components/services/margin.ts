@@ -16,7 +16,7 @@ export interface LineItemPayload {
 
 export interface MarginJobPayload {
   jobName    : string;
-  /** Billed to the client: setups × fee per setup, and shipping. */
+  /** Billed to the client (revenue) — only on jobs saved by an earlier version. */
   setupCount : number;
   setupUnit  : number;
   shipping   : number;
@@ -25,7 +25,7 @@ export interface MarginJobPayload {
   /** Job costs not on a line item. */
   otherCost?    : number;
   paymentFeePct?: number;
-  /** Target margin on cost, in % (50 = cost + 50%). */
+  /** Target margin on cost, in % (70 = cost + 70%). */
   targetPct?    : number;
   priceRounding?: number;
   rows       : LineItemPayload[];
@@ -56,7 +56,7 @@ export interface ListResponse {
   meta   : ListMeta;
 }
 
-/** Active (non-archived) jobs. Revenue is ex GST; avgMarginPct is margin on cost (Σ profit ÷ Σ cost). */
+/** Active (non-archived) jobs. Revenue is ex GST; avgMarginPct is the margin on product cost, without setup and shipping. */
 export interface JobStats {
   totalJobs     : number;
   totalRevenue  : number;

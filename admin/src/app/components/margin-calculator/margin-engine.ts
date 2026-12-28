@@ -2,110 +2,134 @@
  * margin-engine.ts — Margin calculator engine (browser copy, for live results).
  *
  * Mirrors Backend/services/marginCalc.service.js, which recomputes every saved
- * job; both are checked against the same reference cases
- * (Backend/tests/marginCalc.test.js). Change them together.
+ * job; both run the cases in Backend/tests/marginVectors.json. Change them
+ * together. No UI code here.
  *
- *   Margin % = profit ÷ cost   (cost 100, sold at 200 → 100% margin)
+ * Every margin is ON COST, the business's definition: cost ₹100 + 70% = ₹170.
  *
- * That is the business's definition (margin on cost). The older summary fields
- * totalMarginPct / overallMarginPct keep their original meaning (profit ÷
- * revenue) for jobs saved before. Percent outputs are fractions (1 = 100%).
- * Undefined metrics (no price, no cost) are null.
+ *   Product level (no setup / shipping)
+ *     product cost/unit    = unit cost + printing cost per unit
+ *     product gross margin = (sell price − product cost/unit) ÷ product cost/unit
+ *     target price         = product cost/unit × (1 + target margin)
+ *   Order level (setup and shipping counted once per product record)
+ *     total order cost       = product cost/unit × qty + setup + shipping
+ *     fully loaded cost/unit = total order cost ÷ qty
+ *     order profit           = revenue − total order cost
+ * There is one margin %, the product one. GST is charged on the products only
+ * (after discount).
+ *
+ * Setup and shipping are charged to the client at cost: they are in the order's
+ * revenue and in its cost, so they never change the profit. Jobs
+ * from an earlier version that bill their own setup / shipping amounts keep
+ * those instead (never both).
+ *
+ * Optional job adjustments (all 0 by default): a discount lowers the price
+ * received, and target prices are grossed up for it; other costs and the
+ * payment fee are charged to the client and are costs, so they don't change
+ * the profit; billed fees are extra revenue
+ * on jobs saved by an earlier version.
+ *
+ * Percent outputs are fractions (0.35 = 35%). Undefined metrics (no price, no
+ * quantity) are null. Rounding happens only on output.
  */
 
-export type RowState = 'ok' | 'empty' | 'no-qty' | 'no-price' | 'loss';
+export type RowState = 'ok' | 'empty' | 'no-qty' | 'no-price' | 'below-cost' | 'loss';
 export type Health = 'loss' | 'poor' | 'fair' | 'good' | 'excellent' | 'none';
+type NumberInput = number | string | null;
 
 export interface RowInput {
   item?: string;
-  qty?: number | string | null;
-  unitCost?: number | string | null;
-  decoUnit?: number | string | null;
-  setup?: number | string | null;
-  ship?: number | string | null;
-  quoteUnit?: number | string | null;
+  qty?: NumberInput;
+  unitCost?: NumberInput;
+  /** Printing / production cost per unit. */
+  decoUnit?: NumberInput;
+  /** One-time costs for this record. */
+  setup?: NumberInput;
+  ship?: NumberInput;
+  /** Selling price per unit. */
+  quoteUnit?: NumberInput;
 }
 
 export interface JobInput {
+  /** Target margin on cost, in % (70 = cost + 70%). */
+  targetPct?: NumberInput;
   rows: RowInput[];
-  setupCount?: number | null;
-  setupUnit?: number | null;
-  shipping?: number | null;
-  gstRate?: number | null;
-  discountPct?: number | null;
-  otherCost?: number | null;
-  paymentFeePct?: number | null;
-  /** Target margin on cost, in % (50 = cost + 50%). */
-  targetPct?: number | null;
-  priceRounding?: number | null;
+  setupCount?: NumberInput;
+  setupUnit?: NumberInput;
+  shipping?: NumberInput;
+  gstRate?: NumberInput;
+  discountPct?: NumberInput;
+  otherCost?: NumberInput;
+  paymentFeePct?: NumberInput;
 }
 
 export interface RowResult {
   qty: number;
+  setup: number;
+  ship: number;
   cog: number;
   decoCost: number;
+  // Product level
+  productCostPerUnit: number;
+  productCost: number;
+  productProfit: number;
+  productMarginPct: number | null;
+  targetPrice: number | null;
+  // Order level
+  oneTimeCost: number;
   totalCost: number;
+  /** Fully loaded cost per unit. */
   costPerUnit: number | null;
   grossRevenue: number;
+  /** Selling price × quantity, after discount. */
+  productRevenue: number;
+  /** Product revenue plus the setup and shipping charged to the client. */
   revenue: number;
   profit: number;
-  profitPerUnit: number | null;
-  /** Margin on cost. */
-  marginPct: number | null;
-  suggestedUnitPrice: number | null;
   state: RowState;
 }
 
 export interface SummaryResult {
   totalQty: number;
-  totalCog: number;
-  totalDecoCost: number;
+  // Product level
+  productCost: number;
+  productGrossProfit: number;
+  productMarginPct: number | null;
+  // Order level
   totalSetup: number;
   totalShip: number;
+  oneTimeCost: number;
+  otherCost: number;
+  paymentFee: number;
+  /** Total order cost, including other job costs and the payment fee. */
+  allInCost: number;
+  loadedCostPerUnit: number | null;
+  billedFees: number;
+  /** Setup and shipping charged to the client at cost. */
+  oneTimeCharged: number;
+  /** Total revenue, ex GST. */
+  taxableValue: number;
+  /** Overall order profit. */
+  netProfit: number;
+  // Product records only (before other costs, payment fee and billed fees)
   lineCost: number;
   lineRevenueGross: number;
   discountAmount: number;
   lineRevenue: number;
   lineProfit: number;
-  lineMarginPct: number | null;
+  // Invoice
   setupFees: number;
   shippingFee: number;
-  taxableValue: number;
   gstAmount: number;
   invoiceTotal: number;
-  otherCost: number;
-  paymentFee: number;
-  allInCost: number;
-  netProfit: number;
-  /** Margin on cost: net profit ÷ all-in cost. */
-  marginPct: number | null;
-  breakEvenTaxable: number | null;
   lossRows: number;
   unpricedRows: number;
-  // Field names older saved jobs and the stats use (overallMarginPct and
-  // totalMarginPct are profit ÷ revenue — not margin on cost).
-  totalCost: number;
-  totalQuote: number;
-  totalMargin: number;
-  totalMarginPct: number;
-  subtotal: number;
-  inclDelivery: number;
-  setupTotal: number;
-  grandTotal: number;
-  profitSubtotal: number;
-  incGst: number;
-  overallMarginPct: number;
 }
 
 export interface TargetResult {
-  /** Target margin on cost. */
+  valid: boolean;
+  /** Fraction; null if the target is invalid. */
   marginPct: number | null;
-  reachable: boolean;
-  requiredTaxable: number | null;
-  requiredInvoiceTotal: number | null;
-  shortfall: number | null;
-  met: boolean;
-  rounding: number;
 }
 
 export interface CalcResult {
@@ -118,17 +142,21 @@ export interface CalcResult {
 export const HEALTH_MARGIN_BANDS = [0.25, 0.50, 1.00] as const;
 export const ROUNDING_STEPS = [0.01, 1, 5, 10] as const;
 export const MAX_ROWS = 300;
+export const DEFAULT_TARGET_PCT = 50;
+export const MAX_TARGET_PCT = 1000;
+/** Inputs are capped here so no product or sum can overflow to Infinity. */
+const MAX_INPUT = 1e12;
 
 /** Finite, non-negative number (anything else → 0). */
 export const num = (v: unknown): number => {
   const n = typeof v === 'string' ? Number(v.trim()) : Number(v);
-  return Number.isFinite(n) && n > 0 ? n : 0;
+  return Number.isFinite(n) && n > 0 ? Math.min(n, MAX_INPUT) : 0;
 };
 
 const pct = (v: unknown, max = 100): number => Math.min(num(v), max) / 100;
-const round2 = (n: number | null): number | null => (n === null ? null : Math.round((n + Number.EPSILON) * 100) / 100);
+const money = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
+const round2 = (n: number | null): number | null => (n === null ? null : money(n));
 const round4 = (n: number | null): number | null => (n === null ? null : Math.round((n + Number.EPSILON) * 10000) / 10000);
-const money = (n: number): number => round2(n) as number;
 const ratio = (a: number, b: number): number | null => (b > 0 ? a / b : null);
 
 /** Rounds a price UP to a step (₹0.01, ₹1, ₹5, ₹10). */
@@ -140,175 +168,152 @@ export const roundUp = (value: number, step: number): number => {
   return (Math.ceil(paise / stepPaise - 1e-9) * stepPaise) / 100;
 };
 
-/** Margin on cost k → share of revenue that is profit (k ÷ (1 + k)), and back. */
-export const costMarginToSalesShare = (k: number | null): number | null => (k === null ? null : k / (1 + k));
-export const salesShareToCostMargin = (t: number | null): number | null => (t === null || t >= 1 ? null : t / (1 - t));
-
-interface Settings {
-  setupCount: number; setupUnit: number; shipping: number; gst: number; discount: number;
-  otherCost: number; paymentFee: number; targetMargin: number; targetSalesShare: number; rounding: number;
-}
-
-const jobSettings = (job: JobInput): Settings => {
-  const targetMargin = Math.min(num(job.targetPct ?? 50), 1000) / 100;
-  const r = Number(job.priceRounding);
-  return {
-    setupCount: num(job.setupCount),
-    setupUnit: num(job.setupUnit),
-    shipping: num(job.shipping),
-    gst: pct(job.gstRate),
-    discount: pct(job.discountPct),
-    otherCost: num(job.otherCost),
-    paymentFee: pct(job.paymentFeePct, 20),
-    targetMargin,
-    targetSalesShare: costMarginToSalesShare(targetMargin) as number,
-    rounding: (ROUNDING_STEPS as readonly number[]).includes(r) ? r : 1,
-  };
+/** A usable target margin on cost, in %: 0 to 1000 (100% doubles the cost). */
+export const isValidTarget = (v: unknown): boolean => {
+  if (v === null || v === undefined || v === '' || typeof v === 'boolean') return false;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 && n <= MAX_TARGET_PCT;
 };
 
-interface RowRaw {
-  qty: number; quoteUnit: number; setup: number; ship: number;
-  cog: number; decoCost: number; totalCost: number; costPerUnit: number | null;
-  grossRevenue: number; revenue: number; profit: number; profitPerUnit: number | null;
-  marginPct: number | null; state: RowState;
-}
+/** Cost plus `margin`, grossed up so it still holds after `discount`. */
+const targetPrice = (cost: number | null, margin: number | null, discount: number): number | null =>
+  cost === null || cost <= 0 || margin === null || discount >= 1 ? null : (cost * (1 + margin)) / (1 - discount);
 
-const calcRow = (row: RowInput, discount: number): RowRaw => {
-  const qty = num(row.qty);
-  const unitCost = num(row.unitCost);
-  const decoUnit = num(row.decoUnit);
-  const setup = num(row.setup);
-  const ship = num(row.ship);
-  const quoteUnit = num(row.quoteUnit);
+/** One product record, unrounded. */
+const calcRow = (r: RowInput, discount: number, targetMargin: number | null, passOneTimeOn: boolean): RowResult => {
+  const qty = num(r.qty);
+  const setup = num(r.setup);
+  const ship = num(r.ship);
+  const sellPrice = num(r.quoteUnit);
+  const netPrice = sellPrice * (1 - discount);
 
-  const cog = qty * unitCost;
-  const decoCost = qty * decoUnit;
-  const totalCost = cog + decoCost + setup + ship;
-  const grossRevenue = qty * quoteUnit;
-  const revenue = grossRevenue * (1 - discount);
+  // Product level
+  const productCostPerUnit = num(r.unitCost) + num(r.decoUnit);
+  const productCost = productCostPerUnit * qty;
+  const grossRevenue = sellPrice * qty;
+  const productRevenue = netPrice * qty;
+  const productProfit = (netPrice - productCostPerUnit) * qty;
+
+  // Order level
+  const oneTimeCost = setup + ship;
+  const totalCost = productCost + oneTimeCost;
+  const costPerUnit = qty > 0 ? totalCost / qty : null;
+  const revenue = productRevenue + (passOneTimeOn ? oneTimeCost : 0);
   const profit = revenue - totalCost;
 
   let state: RowState = 'ok';
-  if (qty === 0 && totalCost === 0 && grossRevenue === 0) state = 'empty';
+  if (qty === 0 && productCostPerUnit === 0 && oneTimeCost === 0 && sellPrice === 0) state = 'empty';
   else if (qty === 0) state = 'no-qty';
-  else if (quoteUnit === 0) state = 'no-price';
+  else if (netPrice === 0) state = 'no-price';
+  else if (netPrice < productCostPerUnit) state = 'below-cost';
   else if (profit < 0) state = 'loss';
 
   return {
-    qty, quoteUnit, setup, ship, cog, decoCost, totalCost,
-    costPerUnit: qty > 0 ? totalCost / qty : null,
-    grossRevenue, revenue, profit,
-    profitPerUnit: qty > 0 ? profit / qty : null,
-    // Margin on cost; undefined (null) until there is both a price and a cost.
-    marginPct: revenue > 0 ? ratio(profit, totalCost) : null,
+    qty, setup, ship,
+    cog: qty * num(r.unitCost),
+    decoCost: qty * num(r.decoUnit),
+    productCostPerUnit, productCost, oneTimeCost, totalCost, costPerUnit,
+    grossRevenue, productRevenue, revenue, productProfit,
+    productMarginPct: netPrice > 0 ? ratio(netPrice - productCostPerUnit, productCostPerUnit) : null,
+    profit,
+    targetPrice: targetPrice(productCostPerUnit, targetMargin, discount),
     state,
   };
 };
 
-export const calculate = (job: JobInput): CalcResult => {
-  const s = jobSettings(job);
-  const rows = (Array.isArray(job.rows) ? job.rows.slice(0, MAX_ROWS) : []).map(r => calcRow(r, s.discount));
+const roundRow = (r: RowResult): RowResult => ({
+  qty: r.qty,
+  setup: money(r.setup),
+  ship: money(r.ship),
+  cog: money(r.cog),
+  decoCost: money(r.decoCost),
+  productCostPerUnit: money(r.productCostPerUnit),
+  productCost: money(r.productCost),
+  oneTimeCost: money(r.oneTimeCost),
+  totalCost: money(r.totalCost),
+  costPerUnit: round2(r.costPerUnit),
+  grossRevenue: money(r.grossRevenue),
+  productRevenue: money(r.productRevenue),
+  revenue: money(r.revenue),
+  productProfit: money(r.productProfit),
+  productMarginPct: round4(r.productMarginPct),
+  profit: money(r.profit),
+  targetPrice: round2(r.targetPrice),
+  state: r.state,
+});
 
-  const sum = (fn: (r: RowRaw) => number) => rows.reduce((acc, r) => acc + fn(r), 0);
+export const calculate = (job: JobInput): CalcResult => {
+  const discount = pct(job.discountPct);
+  const gst = pct(job.gstRate);
+  const feeRate = pct(job.paymentFeePct, 20);
+  const otherCost = num(job.otherCost);
+  const target = job.targetPct === undefined ? DEFAULT_TARGET_PCT : job.targetPct;
+  const targetMargin = isValidTarget(target) ? Number(target) / 100 : null;
+
+  const setupFees = num(job.setupCount) * num(job.setupUnit);
+  const shippingFee = num(job.shipping);
+  const billedFees = setupFees + shippingFee;
+  const passOneTimeOn = billedFees === 0;
+
+  const rows = (Array.isArray(job.rows) ? job.rows.slice(0, MAX_ROWS) : []).map(r => calcRow(r ?? {}, discount, targetMargin, passOneTimeOn));
+  const sum = (fn: (r: RowResult) => number) => rows.reduce((acc, r) => acc + fn(r), 0);
+
   const totalQty = sum(r => r.qty);
-  const lineCost = sum(r => r.totalCost);
+  const productCost = sum(r => r.productCost);
+  const oneTimeCost = sum(r => r.oneTimeCost);
+  const lineCost = productCost + oneTimeCost;
   const lineRevenueGross = sum(r => r.grossRevenue);
-  const discountAmount = lineRevenueGross * s.discount;
+  const discountAmount = lineRevenueGross * discount;
   const lineRevenue = lineRevenueGross - discountAmount;
   const lineProfit = lineRevenue - lineCost;
+  const productGrossProfit = lineRevenue - productCost;
 
-  const setupFees = s.setupCount * s.setupUnit;
-  const shippingFee = s.shipping;
-  const taxableValue = lineRevenue + setupFees + shippingFee;
-  const gstAmount = taxableValue * s.gst;
+  const oneTimeCharged = passOneTimeOn ? oneTimeCost : 0;
+  // Other costs and the payment fee are charged to the client too. The fee is
+  // taken from the whole invoice, itself included, so revenue is grossed up to
+  // cover it exactly: R = base + fee × (R + GST)  →  R = (base + fee × GST) ÷ (1 − fee).
+  const gstAmount = lineRevenue * gst;   // on the products only
+  const taxableValue = (lineRevenue + oneTimeCharged + billedFees + otherCost + feeRate * gstAmount) / (1 - feeRate);
   const invoiceTotal = taxableValue + gstAmount;
-  const paymentFee = invoiceTotal * s.paymentFee;
-  const allInCost = lineCost + s.otherCost + paymentFee;
+  const paymentFee = invoiceTotal * feeRate;
+  const allInCost = lineCost + otherCost + paymentFee;
   const netProfit = taxableValue - allInCost;
-  const marginPct = taxableValue > 0 ? ratio(netProfit, allInCost) : null;   // margin on cost
-  const salesSharePct = ratio(netProfit, taxableValue);                       // legacy overallMarginPct
 
-  const fixedCost = lineCost + s.otherCost;
-  const feeLoad = s.paymentFee * (1 + s.gst);
-  const breakEvenTaxable = feeLoad < 1 ? fixedCost / (1 - feeLoad) : null;
-  const denom = 1 - s.targetSalesShare - feeLoad;
-  const requiredTaxable = denom > 0 ? fixedCost / denom : null;
-  const billed = setupFees + shippingFee;
-  const requiredLineRevenueGross = requiredTaxable === null || s.discount >= 1
-    ? null
-    : Math.max(0, (requiredTaxable - billed) / (1 - s.discount));
-
-  const pricedCost = rows.reduce((acc, r) => acc + (r.qty > 0 ? r.totalCost : 0), 0);
-  const factor = requiredLineRevenueGross !== null && pricedCost > 0 ? requiredLineRevenueGross / pricedCost : null;
-
-  const outRows: RowResult[] = rows.map(r => ({
-    qty: r.qty,
-    cog: money(r.cog),
-    decoCost: money(r.decoCost),
-    totalCost: money(r.totalCost),
-    costPerUnit: round2(r.costPerUnit),
-    grossRevenue: money(r.grossRevenue),
-    revenue: money(r.revenue),
-    profit: money(r.profit),
-    profitPerUnit: round2(r.profitPerUnit),
-    marginPct: round4(r.marginPct),
-    suggestedUnitPrice: factor !== null && r.qty > 0 && r.costPerUnit !== null
-      ? roundUp(r.costPerUnit * factor, s.rounding)
-      : null,
-    state: r.state,
-  }));
-
-  const summary: SummaryResult = {
-    totalQty,
-    totalCog: money(sum(r => r.cog)),
-    totalDecoCost: money(sum(r => r.decoCost)),
-    totalSetup: money(sum(r => r.setup)),
-    totalShip: money(sum(r => r.ship)),
-    lineCost: money(lineCost),
-    lineRevenueGross: money(lineRevenueGross),
-    discountAmount: money(discountAmount),
-    lineRevenue: money(lineRevenue),
-    lineProfit: money(lineProfit),
-    lineMarginPct: round4(lineRevenue > 0 ? ratio(lineProfit, lineCost) : null),
-    setupFees: money(setupFees),
-    shippingFee: money(shippingFee),
-    taxableValue: money(taxableValue),
-    gstAmount: money(gstAmount),
-    invoiceTotal: money(invoiceTotal),
-    otherCost: money(s.otherCost),
-    paymentFee: money(paymentFee),
-    allInCost: money(allInCost),
-    netProfit: money(netProfit),
-    marginPct: round4(marginPct),
-    breakEvenTaxable: round2(breakEvenTaxable),
-    lossRows: rows.filter(r => r.state === 'loss').length,
-    unpricedRows: rows.filter(r => r.state === 'no-price').length,
-    totalCost: money(lineCost),
-    totalQuote: money(lineRevenueGross),
-    totalMargin: money(lineProfit),
-    totalMarginPct: round4(ratio(lineProfit, lineRevenue)) ?? 0,
-    subtotal: money(lineRevenueGross),
-    inclDelivery: money(lineRevenue + shippingFee),
-    setupTotal: money(setupFees),
-    grandTotal: money(taxableValue),
-    profitSubtotal: money(netProfit),
-    incGst: money(invoiceTotal),
-    overallMarginPct: round4(salesSharePct) ?? 0,
+  return {
+    rows: rows.map(roundRow),
+    summary: {
+      totalQty,
+      productCost: money(productCost),
+      productGrossProfit: money(productGrossProfit),
+      productMarginPct: round4(lineRevenue > 0 ? ratio(productGrossProfit, productCost) : null),
+      totalSetup: money(sum(r => r.setup)),
+      totalShip: money(sum(r => r.ship)),
+      oneTimeCost: money(oneTimeCost),
+      otherCost: money(otherCost),
+      paymentFee: money(paymentFee),
+      allInCost: money(allInCost),
+      loadedCostPerUnit: round2(totalQty > 0 ? allInCost / totalQty : null),
+      billedFees: money(billedFees),
+      oneTimeCharged: money(oneTimeCharged),
+      taxableValue: money(taxableValue),
+      netProfit: money(netProfit),
+      lineCost: money(lineCost),
+      lineRevenueGross: money(lineRevenueGross),
+      discountAmount: money(discountAmount),
+      lineRevenue: money(lineRevenue),
+      lineProfit: money(lineProfit),
+      setupFees: money(setupFees),
+      shippingFee: money(shippingFee),
+      gstAmount: money(gstAmount),
+      invoiceTotal: money(invoiceTotal),
+      lossRows: rows.filter(r => r.state === 'loss' || r.state === 'below-cost').length,
+      unpricedRows: rows.filter(r => r.state === 'no-price').length,
+    },
+    target: { valid: targetMargin !== null, marginPct: targetMargin },
   };
-
-  const target: TargetResult = {
-    marginPct: round4(s.targetMargin),
-    reachable: requiredTaxable !== null,
-    requiredTaxable: round2(requiredTaxable),
-    requiredInvoiceTotal: round2(requiredTaxable === null ? null : requiredTaxable * (1 + s.gst)),
-    shortfall: round2(requiredTaxable === null ? null : Math.max(0, requiredTaxable - taxableValue)),
-    met: marginPct !== null && requiredTaxable !== null && lineCost > 0 && taxableValue >= requiredTaxable - 0.005,
-    rounding: s.rounding,
-  };
-
-  return { rows: outRows, summary, target };
 };
 
+/** Health of a margin on cost (a fraction). */
 export const health = (marginPct: number | null | undefined): Health => {
   if (marginPct === null || marginPct === undefined || !Number.isFinite(marginPct)) return 'none';
   if (marginPct < 0) return 'loss';
